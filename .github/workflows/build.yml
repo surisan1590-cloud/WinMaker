@@ -25,6 +25,10 @@ jobs:
           git apply ../../patches/05-packaging.patch
           git apply ../../patches/06-manifest.patch
           git apply ../../patches/07-version.patch
+          git apply ../../patches/08-first-screen.patch
+          git apply ../../patches/09-folder-picker.patch
+          git apply ../../patches/10-archive-deps.patch
+          git apply ../../patches/11-version.patch
           cp -r ../../overlay/app/src/main/java/com/winlator/autogame app/src/main/java/com/winlator/
           ls app/src/main/java/com/winlator/autogame/
 
