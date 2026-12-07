@@ -13,6 +13,7 @@ import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 
 import androidx.annotation.Nullable;
@@ -34,6 +35,7 @@ import java.util.ArrayList;
 public class AutoGamesFragment extends Fragment {
     private LinearLayout gamesLayout;
     private TextView logView;
+    private TextView updateStatusView;
     private AutoGameStore store;
     private DeviceSpecs deviceSpecs;
     private final StringBuilder logText = new StringBuilder();
@@ -101,8 +103,33 @@ public class AutoGamesFragment extends Fragment {
         logView.setTypeface(Typeface.MONOSPACE);
         root.addView(logView);
 
+        TextView updateLabel = new TextView(getActivity());
+        updateLabel.setText("Update");
+        updateLabel.setTextSize(17);
+        updateLabel.setTypeface(null, Typeface.BOLD);
+        root.addView(updateLabel);
+
+        Switch updateSwitch = new Switch(getActivity());
+        updateSwitch.setText("Auto update check");
+        updateSwitch.setChecked(UpdateChecker.isAutoCheckOn(getActivity()));
+        updateSwitch.setOnCheckedChangeListener((button, checked) -> {
+            if (getActivity() == null) return;
+            UpdateChecker.setAutoCheck(getActivity(), checked);
+        });
+        root.addView(updateSwitch);
+
+        Button checkButton = new Button(getActivity());
+        checkButton.setText("Check for update");
+        checkButton.setOnClickListener((v) -> checkForUpdate(true));
+        root.addView(checkButton);
+
+        updateStatusView = new TextView(getActivity());
+        updateStatusView.setTextSize(13);
+        root.addView(updateStatusView);
+
         log("Auto Games ready. Phone tier: " + deviceSpecs.tierName() + ".");
         refreshGames();
+        if (UpdateChecker.isAutoCheckOn(getActivity())) checkForUpdate(false);
         return scroll;
     }
 
@@ -481,6 +508,48 @@ public class AutoGamesFragment extends Fragment {
             name = path != null ? FileUtils.getName(path) : "game.zip";
         }
         return name;
+    }
+
+    // Update check: if a newer version is on the repo, show
+    // "புது update வந்துள்ளது" and update only when the user taps
+    // Update. No update installs by itself. On the automatic check
+    // (not manual) a failure stays silent.
+    private void checkForUpdate(final boolean manual) {
+        if (getActivity() == null) return;
+        UpdateChecker.check(getActivity(), (info) -> {
+            if (getActivity() == null) return;
+            if (info == null) {
+                if (manual) {
+                    updateStatus("Internet இல்லை — பிறகு try பண்ணுங்க.");
+                    AppUtils.showToast(getActivity(), "Internet இல்லை");
+                }
+                return;
+            }
+            if (!info.hasUpdate) {
+                if (manual) updateStatus("Update இல்லை — latest version தான்.");
+                return;
+            }
+            updateStatus("புது update வந்துள்ளது: WinMaker " + info.versionName);
+            showUpdateDialog(info);
+        });
+    }
+
+    private void updateStatus(String text) {
+        if (updateStatusView != null) updateStatusView.setText(text);
+    }
+
+    private void showUpdateDialog(final UpdateChecker.UpdateInfo info) {
+        if (getActivity() == null) return;
+        new AlertDialog.Builder(getActivity())
+            .setTitle("புது update வந்துள்ளது")
+            .setMessage("WinMaker " + info.versionName + " வந்துள்ளது. Update பண்ணவா? WiFi-ல download பண்ணுங்க.")
+            .setPositiveButton("Update", (dialog, which) -> {
+                if (getActivity() == null) return;
+                updateStatus("Downloading update...");
+                UpdateChecker.downloadAndInstall(getActivity(), info);
+            })
+            .setNegativeButton("Later", null)
+            .show();
     }
 
     private void log(String line) {
