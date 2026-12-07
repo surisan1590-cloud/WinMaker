@@ -1,6 +1,6 @@
-# Winlator Auto
+# WinMaker
 
-Winlator with an **Auto Games** screen: add a PC game zip, and the app
+WinMaker adds an **Auto Games** screen to Winlator: add a PC game zip, and the app
 extracts it, builds a container that fits your phone, installs the game
 and lets you play it with one tap. If a game does not work after install,
 **Container Search** looks up a better container setup for that game
@@ -9,7 +9,7 @@ online and applies it.
 Based on [Winlator](https://github.com/brunodev85/winlator) v11.1.0 by
 brunodev85, licensed under the **GNU Lesser General Public License v2.1**
 (see `LICENSE` — copied from the Winlator project). This project only
-adds new files under `overlay/` and three small patches under `patches/`;
+adds new files under `overlay/` and four small patches under `patches/`;
 all original Winlator code stays as it is, with its copyright notices
 intact. Our additions are also under LGPL-2.1.
 
@@ -47,12 +47,12 @@ intact. Our additions are also under LGPL-2.1.
 GitHub Actions (`.github/workflows/build.yml`): the runner clones
 Winlator v11.1.0 recursively, applies the patches, copies the overlay
 in, and builds the debug APK with JDK 17, Android SDK 34, NDK r24 and
-CMake 3.22.1. The APK is uploaded as the `Winlator-Auto-APK` artifact.
+CMake 3.22.1. The APK is uploaded as the `WinMaker-APK` artifact.
 
 ## Files
 
 - `overlay/` — the new Auto Games code (Java, our own code).
-- `patches/` — three small patches to upstream files (drawer menu,
-  MainActivity entry, version bump to 11.1-auto1).
+- `patches/` — four small patches to upstream files (drawer menu,
+  MainActivity entry, version bump to 11.1-auto1, app name WinMaker).
 - `game_presets.json` — the online preset list the app's Container
   Search reads. Add entries to teach the app new games.
