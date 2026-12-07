@@ -23,6 +23,8 @@ jobs:
           git apply ../../patches/03-version.patch
           git apply ../../patches/04-app-name.patch
           git apply ../../patches/05-packaging.patch
+          git apply ../../patches/06-manifest.patch
+          git apply ../../patches/07-version.patch
           cp -r ../../overlay/app/src/main/java/com/winlator/autogame app/src/main/java/com/winlator/
           ls app/src/main/java/com/winlator/autogame/
 
