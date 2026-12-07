@@ -1,0 +1,20 @@
+--- a/app/src/main/java/com/winlator/MainActivity.java
++++ b/app/src/main/java/com/winlator/MainActivity.java
+@@ -25,6 +25,7 @@
+ import androidx.preference.PreferenceManager;
+ 
+ import com.google.android.material.navigation.NavigationView;
++import com.winlator.autogame.AutoGamesFragment;
+ import com.winlator.contentdialog.AboutDialog;
+ import com.winlator.core.AppUtils;
+ import com.winlator.core.Callback;
+@@ -186,4 +186,7 @@ public class MainActivity extends AppCompatActivity implements NavigationView.On
+         }
+ 
+         switch (item.getItemId()) {
++            case R.id.menu_item_auto_games:
++                showFragment(new AutoGamesFragment());
++                break;
+             case R.id.menu_item_shortcuts:
+                 preferences.edit().putBoolean("show_shortcuts_first", true).apply();
+                 showFragment(new ShortcutsFragment());
