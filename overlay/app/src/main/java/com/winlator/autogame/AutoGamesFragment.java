@@ -28,13 +28,18 @@ import com.winlator.core.FileUtils;
 import java.io.File;
 import java.util.ArrayList;
 
-// Auto Games: add a PC game zip, auto-install it into a container
-// that fits this phone, and play it with one tap. If a game does
-// not work after install, "Container Search" looks up a better
-// container setup for that game online and applies it.
+// Auto Games: add a PC game (ZIP, RAR, 7z or an unpacked folder),
+// the app extracts it, finds the container setup that fits this
+// game and this phone by itself, installs it and plays it with one
+// tap. If a game does not work after install, "Container Search"
+// looks up a better container setup online or detects it from the
+// game files and applies it. The user is never asked to pick a
+// profile or name the game. Every step and every failure stays on
+// screen in the status line + log — never only a vanishing toast.
 public class AutoGamesFragment extends Fragment {
     private LinearLayout gamesLayout;
     private TextView logView;
+    private TextView statusView;
     private TextView updateStatusView;
     private AutoGameStore store;
     private DeviceSpecs deviceSpecs;
@@ -67,9 +72,17 @@ public class AutoGamesFragment extends Fragment {
         root.addView(title);
 
         TextView subtitle = new TextView(getActivity());
-        subtitle.setText("Game zip-ஐ add பண்ணுங்க — app தானாவே install பண்ணி play பண்ண வைக்கும்.");
+        subtitle.setText("Game zip, RAR, 7z or folder-ஐ add பண்ணுங்க — app தானாவே install பண்ணி play பண்ண வைக்கும்.");
         subtitle.setTextSize(14);
         root.addView(subtitle);
+
+        // Persistent status line: what is happening right now.
+        // Errors stay here too, so the user always knows what happened.
+        statusView = new TextView(getActivity());
+        statusView.setText("Ready.");
+        statusView.setTextSize(14);
+        statusView.setTypeface(null, Typeface.BOLD);
+        root.addView(statusView);
 
         TextView deviceView = new TextView(getActivity());
         deviceView.setText("Phone: " + deviceSpecs.summary());
@@ -78,9 +91,14 @@ public class AutoGamesFragment extends Fragment {
         root.addView(deviceView);
 
         Button addButton = new Button(getActivity());
-        addButton.setText("Add Game (ZIP file)");
-        addButton.setOnClickListener((v) -> pickZipFile());
+        addButton.setText("Add Game (ZIP / RAR / 7z)");
+        addButton.setOnClickListener((v) -> pickArchiveFile());
         root.addView(addButton);
+
+        Button addFolderButton = new Button(getActivity());
+        addFolderButton.setText("Add Game Folder");
+        addFolderButton.setOnClickListener((v) -> pickGameFolder());
+        root.addView(addFolderButton);
 
         TextView gamesLabel = new TextView(getActivity());
         gamesLabel.setText("My Games");
@@ -165,7 +183,7 @@ public class AutoGamesFragment extends Fragment {
         ArrayList<AutoGameStore.Game> games = store.loadGames();
         if (games.isEmpty()) {
             TextView empty = new TextView(getActivity());
-            empty.setText("No games yet. Tap \"Add Game (ZIP file)\".");
+            empty.setText("No games yet. Tap \"Add Game\".");
             empty.setTextSize(14);
             gamesLayout.addView(empty);
             return;
@@ -235,11 +253,29 @@ public class AutoGamesFragment extends Fragment {
         return button;
     }
 
-    private void pickZipFile() {
+    // True when the phone has at least `need` bytes free. On failure
+    // the reason stays on screen (status + log), never just a toast.
+    private boolean hasFreeSpace(long need) {
+        if (getActivity() == null) return true;
+        long free = AutoGameManager.getFreeSpaceBytes(AutoGameManager.getGamesDir(getActivity()));
+        if (free < 0) {
+            log("Free space unknown — continuing anyway.");
+            return true;
+        }
+        if (free < need) {
+            setStatus("Not enough free space — this game needs about " + AutoGameManager.formatSize(need)
+                + " free, but the phone has " + AutoGameManager.formatSize(free)
+                + " free. Free up space or use a smaller game.");
+            return false;
+        }
+        return true;
+    }
+
+    private void pickArchiveFile() {
         if (getActivity() == null || busy) return;
         MainActivity activity = (MainActivity) getActivity();
         activity.setOpenFileCallback((uri) -> {
-            if (uri != null) onZipPicked(uri);
+            if (uri != null) onArchivePicked(uri);
         });
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
@@ -247,67 +283,142 @@ public class AutoGamesFragment extends Fragment {
         activity.startActivityForResult(intent, MainActivity.OPEN_FILE_REQUEST_CODE);
     }
 
-    private void onZipPicked(Uri uri) {
+    private void pickGameFolder() {
+        if (getActivity() == null || busy) return;
+        MainActivity activity = (MainActivity) getActivity();
+        activity.setOpenFolderCallback((uri) -> {
+            if (uri != null) onFolderPicked(uri);
+        });
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        activity.startActivityForResult(intent, MainActivity.OPEN_GAME_FOLDER_REQUEST_CODE);
+    }
+
+    private void onArchivePicked(Uri uri) {
         if (getActivity() == null) return;
-        String zipName = getDisplayName(uri);
-        if (zipName == null || !zipName.toLowerCase().endsWith(".zip")) {
-            log("Pick a .zip file.");
-            AppUtils.showToast(getActivity(), "Pick a .zip file");
+        String fileName = getDisplayName(uri);
+        if (fileName == null || fileName.isEmpty()) {
+            setStatus("Could not read that file — pick it again.");
             return;
         }
-        String gameName = zipName.substring(0, zipName.length() - 4).replace('_', ' ').replace('-', ' ').replace('.', ' ').trim();
+        String kind = ArchiveExtractor.archiveKind(fileName);
+        if (kind == null) {
+            setStatus("That file is not a ZIP, RAR or 7z file — pick a .zip, .rar or .7z file, or use Add Game Folder.");
+            return;
+        }
+        // Free space: archive copy (1x) + extract (1x) + container copy (1x).
+        long size = ArchiveExtractor.querySize(getActivity(), uri);
+        long need = size > 0 ? size * 3 : 2L * 1024 * 1024 * 1024;
+        if (!hasFreeSpace(need)) return;
+        String gameName = fileName;
+        int dot = gameName.lastIndexOf('.');
+        if (dot > 0) gameName = gameName.substring(0, dot);
+        gameName = gameName.replace('_', ' ').replace('-', ' ').replace('.', ' ').trim();
         if (gameName.isEmpty()) gameName = "Game";
-        log("Adding game: " + gameName);
 
         final AutoGameStore.Game game = new AutoGameStore.Game();
         game.name = gameName;
-        game.zipName = zipName;
+        game.zipName = fileName;
+        game.sourceKind = kind;
         game.status = "Added";
         store.saveGame(game);
         refreshGames();
 
+        setStatus("Copying " + fileName + "…");
         busy = true;
         refreshGames();
-        AutoGameManager.copyZipToStorage(getActivity(), uri, zipName, this::log, (zipFile) -> {
+        AutoGameManager.copyZipToStorage(getActivity(), uri, fileName, this::log, (archiveFile) -> {
             busy = false;
             refreshGames();
-            if (zipFile == null) {
-                log("Could not read that zip.");
+            if (archiveFile == null) {
+                setStatus("Could not read that file — pick it again.");
                 return;
             }
-            extractAndPickSetup(game, zipFile);
+            extractArchiveAndContinue(game, archiveFile);
         });
     }
 
-    private void extractAndPickSetup(final AutoGameStore.Game game, final File zipFile) {
+    private void onFolderPicked(Uri treeUri) {
+        if (getActivity() == null) return;
+        try {
+            getActivity().getContentResolver().takePersistableUriPermission(treeUri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        }
+        catch (Exception e) {}
+        ArchiveExtractor.FolderInfo info = ArchiveExtractor.inspectFolder(getActivity(), treeUri);
+        String folderName = info.name;
+        if (folderName == null || folderName.isEmpty()) folderName = "Game";
+        // A folder needs one copy into the container + room to create it.
+        long need = info.sizeBytes > 0 ? info.sizeBytes + 1024L * 1024 * 1024 : 2L * 1024 * 1024 * 1024;
+        if (!hasFreeSpace(need)) return;
+        String gameName = folderName.replace('_', ' ').replace('-', ' ').replace('.', ' ').trim();
+        if (gameName.isEmpty()) gameName = "Game";
+
+        final AutoGameStore.Game game = new AutoGameStore.Game();
+        game.name = gameName;
+        game.zipName = folderName;
+        game.sourceKind = "folder";
+        game.status = "Added";
+        store.saveGame(game);
+        refreshGames();
+
+        final android.content.Context appContext = getActivity().getApplicationContext();
         final File extractDir = new File(AutoGameManager.getGamesDir(getActivity()), game.name + "_extracted");
+        setStatus("Copying game folder (" + info.fileCount + " files)…");
         busy = true;
         refreshGames();
-        log("Extracting zip...");
-        AutoGameManager.extractZip(zipFile, extractDir, this::log, (ok) -> {
-            busy = false;
-            refreshGames();
-            if (!ok || getActivity() == null) return;
-            ArrayList<File> exes = AutoGameManager.findExes(extractDir);
-            if (exes.isEmpty()) {
-                log("No .exe found in this zip.");
-                return;
-            }
-            pendingGame = game;
-            pendingExtractDir = extractDir;
-            if (exes.size() == 1) {
-                onSetupExePicked(exes.get(0));
+        AutoGameManager.runBackground(() -> {
+            ArchiveExtractor.Result result = ArchiveExtractor.copyFolderTree(appContext, treeUri, extractDir);
+            runOnUi(() -> {
+                busy = false;
+                refreshGames();
+                if (!result.ok) {
+                    setStatus(result.error);
+                    return;
+                }
+                onFilesReady(game, extractDir);
+            });
+        });
+    }
+
+    private void extractArchiveAndContinue(final AutoGameStore.Game game, final File archiveFile) {
+        final File extractDir = new File(AutoGameManager.getGamesDir(getActivity()), game.name + "_extracted");
+        setStatus("Extracting " + archiveFile.getName() + "…");
+        busy = true;
+        refreshGames();
+        AutoGameManager.runBackground(() -> {
+            ArchiveExtractor.Result result = ArchiveExtractor.extractArchive(archiveFile, extractDir);
+            runOnUi(() -> {
+                busy = false;
+                refreshGames();
+                if (!result.ok) {
+                    setStatus(result.error);
+                    return;
+                }
+                onFilesReady(game, extractDir);
+            });
+        });
+    }
+
+    private void onFilesReady(final AutoGameStore.Game game, final File extractDir) {
+        ArrayList<File> exes = AutoGameManager.findExes(extractDir);
+        if (exes.isEmpty()) {
+            setStatus("No .exe found in these game files.");
+            return;
+        }
+        pendingGame = game;
+        pendingExtractDir = extractDir;
+        if (exes.size() == 1) {
+            onSetupExePicked(exes.get(0));
+        }
+        else {
+            File preferred = AutoGameManager.pickSetupExe(exes);
+            if (preferred != null && (preferred.getName().toLowerCase().contains("setup") || preferred.getName().toLowerCase().contains("install"))) {
+                onSetupExePicked(preferred);
             }
             else {
-                File preferred = AutoGameManager.pickSetupExe(exes);
-                if (preferred != null && (preferred.getName().toLowerCase().contains("setup") || preferred.getName().toLowerCase().contains("install"))) {
-                    onSetupExePicked(preferred);
-                }
-                else {
-                    showExePicker("Pick the setup file", exes, (exe) -> onSetupExePicked(exe));
-                }
+                showExePicker("Pick the setup file", exes, (exe) -> onSetupExePicked(exe));
             }
-        });
+        }
     }
 
     private void showExePicker(String title, final ArrayList<File> exes, final OnExePicked listener) {
@@ -331,7 +442,7 @@ public class AutoGamesFragment extends Fragment {
         final File extractDir = pendingExtractDir;
         game.setupPath = setupExe.getName();
         log("Setup file: " + setupExe.getName());
-        log("Looking up the best container for " + game.name + " (internet)...");
+        setStatus("Finding the best container for this game…");
         GameSpecLookup.lookup(game.name, (spec) -> {
             if (getActivity() == null) return;
             if (spec != null) {
@@ -339,8 +450,16 @@ public class AutoGamesFragment extends Fragment {
                 pendingSpec = spec;
             }
             else {
-                pendingSpec = GameSpec.forTier(deviceSpecs.tier());
-                log("No preset online — using phone default: " + pendingSpec.name);
+                // No preset and no game name needed: detect the
+                // graphics API from the game files themselves.
+                GameApiDetector.Api api = GameApiDetector.detectApi(extractDir);
+                pendingSpec = GameApiDetector.detect(extractDir, deviceSpecs.tier());
+                if (api != GameApiDetector.Api.UNKNOWN) {
+                    log("No preset online — detected " + api + " — using " + pendingSpec.name);
+                }
+                else {
+                    log("No preset online and no graphics clues found — using phone default: " + pendingSpec.name);
+                }
             }
             runOnUi(() -> installWithSpec(game, extractDir, setupExe, pendingSpec));
         });
@@ -348,22 +467,37 @@ public class AutoGamesFragment extends Fragment {
 
     private void installWithSpec(final AutoGameStore.Game game, final File extractDir, final File setupExe, final GameSpec spec) {
         if (getActivity() == null) return;
+        // Room to create the container (Wine files) before copying in.
+        long free = AutoGameManager.getFreeSpaceBytes(AutoGameManager.getGamesDir(getActivity()));
+        if (free >= 0 && free < 1024L * 1024 * 1024) {
+            setStatus("Not enough free space left to create the container — "
+                + AutoGameManager.formatSize(free) + " free. Free up space.");
+            return;
+        }
         busy = true;
         refreshGames();
         game.specName = spec.name;
         game.status = "Installing";
         store.saveGame(game);
+        setStatus("Creating container (" + spec.name + ")…");
         AutoGameManager.createContainerForGame(getActivity(), spec, game.name, this::log, (container) -> {
             busy = false;
             refreshGames();
-            if (container == null || getActivity() == null) return;
+            if (container == null || getActivity() == null) {
+                setStatus("Container failed — not enough free space?");
+                return;
+            }
             game.containerId = container.id;
             store.saveGame(game);
+            setStatus("Copying game files into the container…");
             AutoGameManager.copyGameIntoContainer(extractDir, container, game.name, this::log, (ok) -> {
-                if (!ok || getActivity() == null) return;
+                if (!ok || getActivity() == null) {
+                    setStatus("Copy into container failed — not enough free space?");
+                    return;
+                }
                 String rel = setupExe.getPath().substring(extractDir.getPath().length() + 1);
                 String unixSetup = new File(container.getRootDir(), ".wine/drive_c/Games/" + game.name + "/" + rel).getPath();
-                log("Setup starting — finish the installer inside, then come back here: menu → Auto Games.");
+                setStatus("Setup starting — finish the installer inside, then come back here.");
                 AutoGameManager.launchExe(getActivity(), container, unixSetup);
             });
         });
@@ -371,13 +505,32 @@ public class AutoGamesFragment extends Fragment {
 
     private void installGame(final AutoGameStore.Game game) {
         if (getActivity() == null || busy) return;
-        File zipFile = new File(AutoGameManager.getGamesDir(getActivity()), game.zipName);
-        if (!zipFile.isFile()) {
-            log("Zip not found: " + game.zipName + " — add the game again.");
+        File archiveFile = new File(AutoGameManager.getGamesDir(getActivity()), game.zipName);
+        File extractDir = new File(AutoGameManager.getGamesDir(getActivity()), game.name + "_extracted");
+        if ("folder".equals(game.sourceKind)) {
+            if (extractDir.isDirectory()) {
+                setStatus("Installing: " + game.name);
+                onFilesReady(game, extractDir);
+            }
+            else {
+                setStatus("Game files not found — add the game again.");
+            }
             return;
         }
-        log("Installing: " + game.name);
-        extractAndPickSetup(game, zipFile);
+        if (archiveFile.isFile()) {
+            // Re-extract: extract (1x) + container copy (1x).
+            long need = archiveFile.length() * 2;
+            if (!hasFreeSpace(need)) return;
+            setStatus("Installing: " + game.name);
+            extractArchiveAndContinue(game, archiveFile);
+        }
+        else if (extractDir.isDirectory()) {
+            setStatus("Installing: " + game.name);
+            onFilesReady(game, extractDir);
+        }
+        else {
+            setStatus("Game files not found (" + game.zipName + ") — add the game again.");
+        }
     }
 
     private void playGame(final AutoGameStore.Game game) {
@@ -425,7 +578,7 @@ public class AutoGamesFragment extends Fragment {
 
     private void containerSearch(final AutoGameStore.Game game) {
         if (getActivity() == null || busy) return;
-        log("Container Search: " + game.name + " (internet)...");
+        setStatus("Container Search: " + game.name + "…");
         GameSpecLookup.lookup(game.name, (spec) -> {
             if (getActivity() == null) return;
             if (spec != null) {
@@ -433,21 +586,39 @@ public class AutoGamesFragment extends Fragment {
                 applySpecToGame(game, spec);
             }
             else {
-                log("No preset online for this game — pick the closest profile:");
-                runOnUi(() -> showProfilePicker(game));
+                // No preset: detect from the game files. The app
+                // chooses by itself — the user is never asked to
+                // pick a profile.
+                File dir = gameFilesDir(game);
+                GameApiDetector.Api api = dir != null ? GameApiDetector.detectApi(dir) : GameApiDetector.Api.UNKNOWN;
+                GameSpec detected = dir != null
+                    ? GameApiDetector.detect(dir, deviceSpecs.tier())
+                    : GameSpec.forTier(deviceSpecs.tier());
+                if (api != GameApiDetector.Api.UNKNOWN) {
+                    log("No preset online — detected " + api + " — using " + detected.name);
+                }
+                else {
+                    log("No preset online and no graphics clues found — using phone default: " + detected.name);
+                }
+                applySpecToGame(game, detected);
             }
         });
     }
 
-    private void showProfilePicker(final AutoGameStore.Game game) {
-        if (getActivity() == null) return;
-        final String[] names = {"Light 2D (old / 2D games)", "Old DX9 3D", "DX11", "Heavy 3D"};
-        final GameSpec[] specs = {GameSpec.light2D(), GameSpec.oldDX9(), GameSpec.dx11(), GameSpec.heavy()};
-        new AlertDialog.Builder(getActivity())
-            .setTitle("Pick the closest profile")
-            .setItems(names, (dialog, which) -> applySpecToGame(game, specs[which]))
-            .setNegativeButton("Cancel", null)
-            .show();
+    // The game's files: the extracted folder if it is still there,
+    // else the copy inside its container.
+    private File gameFilesDir(AutoGameStore.Game game) {
+        if (getActivity() == null) return null;
+        File extractDir = new File(AutoGameManager.getGamesDir(getActivity()), game.name + "_extracted");
+        if (extractDir.isDirectory()) return extractDir;
+        if (game.containerId > 0) {
+            Container container = new ContainerManager(getActivity().getApplicationContext()).getContainerById(game.containerId);
+            if (container != null) {
+                File inContainer = new File(container.getRootDir(), ".wine/drive_c/Games/" + game.name);
+                if (inContainer.isDirectory()) return inContainer;
+            }
+        }
+        return null;
     }
 
     private void applySpecToGame(final AutoGameStore.Game game, final GameSpec spec) {
@@ -550,6 +721,16 @@ public class AutoGamesFragment extends Fragment {
             })
             .setNegativeButton("Later", null)
             .show();
+    }
+
+    // Status line + log together: the current step (or failure) stays
+    // on screen until the next step replaces it.
+    private void setStatus(String text) {
+        if (getActivity() == null) return;
+        getActivity().runOnUiThread(() -> {
+            if (statusView != null) statusView.setText(text);
+        });
+        log(text);
     }
 
     private void log(String line) {

@@ -20,6 +20,7 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.Locale;
 import java.util.concurrent.Executors;
 
 // Background work for Auto Games: copy/extract the game zip, create
@@ -43,6 +44,31 @@ public class AutoGameManager {
 
     public static void log(LogListener log, String line) {
         if (log != null) mainHandler.post(() -> log.onLog(line));
+    }
+
+    // Free space on the storage that holds dir, in bytes (-1 if unknown).
+    // The games dir and the containers live on the same phone storage,
+    // so this is the number the free-space check uses.
+    public static long getFreeSpaceBytes(File dir) {
+        try {
+            return dir.getFreeSpace();
+        }
+        catch (Exception e) {
+            return -1;
+        }
+    }
+
+    // "11.9 GB", "850 MB", "24 KB" — for the status line.
+    public static String formatSize(long bytes) {
+        if (bytes < 0) return "?";
+        if (bytes >= 1024L * 1024L * 1024L) {
+            return String.format(Locale.US, "%.1f GB", bytes / (1024.0 * 1024.0 * 1024.0));
+        }
+        if (bytes >= 1024L * 1024L) {
+            return String.format(Locale.US, "%.0f MB", bytes / (1024.0 * 1024.0));
+        }
+        if (bytes >= 1024L) return (bytes / 1024L) + " KB";
+        return bytes + " B";
     }
 
     public static File getGamesDir(Context context) {

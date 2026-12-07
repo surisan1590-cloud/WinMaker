@@ -14,6 +14,9 @@ public class AutoGameStore {
     public static class Game {
         public String name = "";
         public String zipName = "";
+        // Where the game came from: "zip", "rar", "7z" or "folder".
+        // Empty means an old v2 save (always a zip).
+        public String sourceKind = "";
         public int containerId = -1;
         public String exePath = "";
         public String setupPath = "";
@@ -25,6 +28,7 @@ public class AutoGameStore {
             try {
                 obj.put("name", name);
                 obj.put("zipName", zipName);
+                obj.put("sourceKind", sourceKind);
                 obj.put("containerId", containerId);
                 obj.put("exePath", exePath);
                 obj.put("setupPath", setupPath);
@@ -39,6 +43,7 @@ public class AutoGameStore {
             Game game = new Game();
             game.name = obj.optString("name", "");
             game.zipName = obj.optString("zipName", "");
+            game.sourceKind = obj.optString("sourceKind", "");
             game.containerId = obj.optInt("containerId", -1);
             game.exePath = obj.optString("exePath", "");
             game.setupPath = obj.optString("setupPath", "");
