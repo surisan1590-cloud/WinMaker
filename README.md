@@ -9,7 +9,7 @@ online and applies it.
 Based on [Winlator](https://github.com/brunodev85/winlator) v11.1.0 by
 brunodev85, licensed under the **GNU Lesser General Public License v2.1**
 (see `LICENSE` — copied from the Winlator project). This project only
-adds new files under `overlay/` and five small patches under `patches/`;
+adds new files under `overlay/` and seven small patches under `patches/`;
 all original Winlator code stays as it is, with its copyright notices
 intact. Our additions are also under LGPL-2.1.
 
@@ -29,6 +29,12 @@ intact. Our additions are also under LGPL-2.1.
   online and updates the container (graphics wrapper, driver, screen
   size, Box64 preset). If no preset exists, pick the closest of four
   generic profiles.
+- **In-app update**: when a new version is on the repo, the app shows
+  "புது update வந்துள்ளது" — tap Update and it downloads the new APK
+  into the Downloads folder and opens the install screen. Nothing
+  installs by itself. An "Auto update check" switch (ON by default)
+  and a "Check for update" button sit at the bottom of the Auto Games
+  screen. No APK file has to be downloaded by hand.
 - Works for **any** PC exe game you give it — it is not built for one
   named game.
 
@@ -52,8 +58,12 @@ CMake 3.22.1. The APK is uploaded as the `WinMaker-APK` artifact.
 ## Files
 
 - `overlay/` — the new Auto Games code (Java, our own code).
-- `patches/` — five small patches to upstream files (drawer menu,
-  MainActivity entry, version bump to 11.1-auto1, app name WinMaker,
-  packaging pickFirst for the duplicate libFLAC.so).
+- `patches/` — seven small patches to upstream files (drawer menu,
+  MainActivity entry, version bump to 11.2-auto2, app name WinMaker,
+  packaging pickFirst for the duplicate native libs, install permission
+  + Downloads path for in-app update).
+- `version.json` — the version the app's in-app update checks
+  (`versionCode`, `versionName`, APK download link). Bump it when a
+  new APK is published.
 - `game_presets.json` — the online preset list the app's Container
   Search reads. Add entries to teach the app new games.
