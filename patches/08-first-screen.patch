@@ -1,0 +1,13 @@
+--- a/app/src/main/java/com/winlator/MainActivity.java
++++ b/app/src/main/java/com/winlator/MainActivity.java
+@@ -74,6 +74,7 @@ public class MainActivity extends AppCompatActivity implements NavigationView.On
+         }
+         else {
+-            boolean showShortcutsFirst = preferences.getBoolean("show_shortcuts_first", false);
+             int selectedMenuItemId = intent.getIntExtra("selected_menu_item_id", 0);
+-            int menuItemId = selectedMenuItemId > 0 ? selectedMenuItemId : (showShortcutsFirst ? R.id.menu_item_shortcuts : R.id.menu_item_containers);
++            // WinMaker: Auto Games is the first screen. An explicit
++            // selected_menu_item_id from the intent still wins.
++            int menuItemId = selectedMenuItemId > 0 ? selectedMenuItemId : R.id.menu_item_auto_games;
+ 
+             actionBar.setHomeAsUpIndicator(R.drawable.icon_action_bar_menu);

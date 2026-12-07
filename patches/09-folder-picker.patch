@@ -1,0 +1,40 @@
+--- a/app/src/main/java/com/winlator/MainActivity.java
++++ b/app/src/main/java/com/winlator/MainActivity.java
+@@ -40,11 +40,13 @@
+     public static final byte OPEN_FILE_REQUEST_CODE = 2;
+     public static final byte EDIT_INPUT_CONTROLS_REQUEST_CODE = 3;
+     public static final byte OPEN_DIRECTORY_REQUEST_CODE = 4;
++    public static final byte OPEN_GAME_FOLDER_REQUEST_CODE = 5;
+     private DrawerLayout drawerLayout;
+     public final PreloaderDialog preloaderDialog = new PreloaderDialog(this);
+     private boolean editInputControls = false;
+     private int selectedProfileId;
+     private Callback<Uri> openFileCallback;
++    private Callback<Uri> openFolderCallback;
+     private SharedPreferences preferences;
+     private Fragment currentFragment;
+ 
+@@ -116,6 +118,12 @@
+                 openFileCallback = null;
+             }
+         }
++        if (requestCode == MainActivity.OPEN_GAME_FOLDER_REQUEST_CODE && resultCode == Activity.RESULT_OK) {
++            if (openFolderCallback != null) {
++                openFolderCallback.call(data.getData());
++                openFolderCallback = null;
++            }
++        }
+     }
+ 
+     @Override
+@@ -146,6 +154,10 @@
+         this.openFileCallback = openFileCallback;
+     }
+ 
++    public void setOpenFolderCallback(Callback<Uri> openFolderCallback) {
++        this.openFolderCallback = openFolderCallback;
++    }
++
+     private boolean requestAppPermissions() {
+         if (ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED &&
+             ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED) return false;

@@ -1,0 +1,15 @@
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -43,8 +43,12 @@
+ dependencies {
+     implementation 'androidx.appcompat:appcompat:1.4.0'
+     implementation 'androidx.preference:preference:1.2.1'
+     implementation 'com.google.android.material:material:1.4.0'
+     implementation 'com.github.luben:zstd-jni:1.5.2-3@aar'
+     implementation 'org.tukaani:xz:1.7'
+     implementation 'org.apache.commons:commons-compress:1.20'
++    // WinMaker v3: RAR support for Auto Games (junrar, pure Java;
++    // slf4j-api comes in with it). 7z already works: commons-compress
++    // 1.20 + xz 1.7 are upstream dependencies.
++    implementation 'com.github.junrar:junrar:7.5.5'
+ }
