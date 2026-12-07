@@ -1,4 +1,4 @@
-name: Build Winlator Auto
+name: Build WinMaker
 
 on:
   push:
@@ -9,7 +9,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out Winlator-Auto
+      - name: Check out WinMaker
         uses: actions/checkout@v4
 
       - name: Clone Winlator v11.1.0 (recursive)
@@ -21,6 +21,7 @@ jobs:
           git apply ../../patches/01-main-menu.patch
           git apply ../../patches/02-main-activity.patch
           git apply ../../patches/03-version.patch
+          git apply ../../patches/04-app-name.patch
           cp -r ../../overlay/app/src/main/java/com/winlator/autogame app/src/main/java/com/winlator/
           ls app/src/main/java/com/winlator/autogame/
 
@@ -31,10 +32,22 @@ jobs:
           java-version: '17'
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        # v4 (not v3): v3's default package list included the 'tools' package,
+        # which Google no longer serves, so v3 ran `sdkmanager tools` and
+        # failed with "Failed to find package 'tools'". v4 removed it.
+        # packages: '' skips extra installs here; the next step installs
+        # exactly the packages we need via sdkmanager.
+        uses: android-actions/setup-android@v4
+        with:
+          packages: ''
 
       - name: Install SDK packages
         run: |
+          # setup-android adds cmdline-tools to PATH; this fallback makes
+          # sdkmanager resolve even without it (preinstalled runner SDK).
+          SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          export PATH="$SDK_ROOT/cmdline-tools/latest/bin:$SDK_ROOT/cmdline-tools/16.0/bin:$PATH"
+          command -v sdkmanager
           yes | sdkmanager --licenses
           sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools" "ndk;24.0.8215888" "cmake;3.22.1"
 
@@ -47,6 +60,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Winlator-Auto-APK
+          name: WinMaker-APK
           path: winlator/app/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
