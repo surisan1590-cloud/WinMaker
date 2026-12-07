@@ -9,7 +9,7 @@ online and applies it.
 Based on [Winlator](https://github.com/brunodev85/winlator) v11.1.0 by
 brunodev85, licensed under the **GNU Lesser General Public License v2.1**
 (see `LICENSE` — copied from the Winlator project). This project only
-adds new files under `overlay/` and four small patches under `patches/`;
+adds new files under `overlay/` and five small patches under `patches/`;
 all original Winlator code stays as it is, with its copyright notices
 intact. Our additions are also under LGPL-2.1.
 
@@ -52,7 +52,8 @@ CMake 3.22.1. The APK is uploaded as the `WinMaker-APK` artifact.
 ## Files
 
 - `overlay/` — the new Auto Games code (Java, our own code).
-- `patches/` — four small patches to upstream files (drawer menu,
-  MainActivity entry, version bump to 11.1-auto1, app name WinMaker).
+- `patches/` — five small patches to upstream files (drawer menu,
+  MainActivity entry, version bump to 11.1-auto1, app name WinMaker,
+  packaging pickFirst for the duplicate libFLAC.so).
 - `game_presets.json` — the online preset list the app's Container
   Search reads. Add entries to teach the app new games.
