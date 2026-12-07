@@ -11,7 +11,7 @@ import org.json.JSONObject;
 // grow without an app update. If the game is not in the list, the
 // callback gets null and the caller falls back to the phone-tier default.
 public class GameSpecLookup {
-    public static final String PRESETS_URL = "https://raw.githubusercontent.com/surisan1590-cloud/Winlator-Auto/main/game_presets.json";
+    public static final String PRESETS_URL = "https://raw.githubusercontent.com/surisan1590-cloud/WinMaker/main/game_presets.json";
 
     public static void lookup(String gameName, Callback<GameSpec> callback) {
         HttpUtils.download(PRESETS_URL, (content) -> {
