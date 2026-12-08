@@ -45,6 +45,7 @@ public class AutoGamesFragment extends Fragment {
     private TextView logView;
     private TextView statusView;
     private TextView updateStatusView;
+    private TextView updateVersionView;
     private AutoGameStore store;
     private DeviceSpecs deviceSpecs;
     private final StringBuilder logText = new StringBuilder();
@@ -136,6 +137,11 @@ public class AutoGamesFragment extends Fragment {
         updateLabel.setTextSize(17);
         updateLabel.setTypeface(null, Typeface.BOLD);
         root.addView(updateLabel);
+
+        updateVersionView = new TextView(getActivity());
+        updateVersionView.setTextSize(13);
+        updateVersionView.setText("Installed: WinMaker " + UpdateChecker.installedVersionName(getActivity()));
+        root.addView(updateVersionView);
 
         Switch updateSwitch = new Switch(getActivity());
         updateSwitch.setText("Auto update check");
@@ -814,6 +820,7 @@ public class AutoGamesFragment extends Fragment {
                 }
                 return;
             }
+            updateVersionLine(info.versionName);
             if (!info.hasUpdate) {
                 if (manual) updateStatus("Update இல்லை — latest version தான்.");
                 return;
@@ -825,6 +832,15 @@ public class AutoGamesFragment extends Fragment {
 
     private void updateStatus(String text) {
         if (updateStatusView != null) updateStatusView.setText(text);
+    }
+
+    // Version line next to the Update panel: always shows the
+    // installed version and, once checked, the latest version too,
+    // so the last update can be told at a glance.
+    private void updateVersionLine(String latestVersionName) {
+        if (updateVersionView == null || getActivity() == null) return;
+        String installed = UpdateChecker.installedVersionName(getActivity());
+        updateVersionView.setText("Installed: WinMaker " + installed + "  •  Latest: WinMaker " + latestVersionName);
     }
 
     private void showUpdateDialog(final UpdateChecker.UpdateInfo info) {
