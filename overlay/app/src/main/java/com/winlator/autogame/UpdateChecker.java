@@ -73,6 +73,16 @@ public class UpdateChecker {
         }
     }
 
+    public static String installedVersionName(Context context) {
+        try {
+            PackageInfo info = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
+            return info.versionName != null ? info.versionName : "";
+        }
+        catch (Exception e) {
+            return "";
+        }
+    }
+
     public static void check(final Context context, final UpdateListener listener) {
         new Thread(() -> {
             UpdateInfo info = null;
