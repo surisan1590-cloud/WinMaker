@@ -36,6 +36,10 @@ import java.util.ArrayList;
 // game files and applies it. The user is never asked to pick a
 // profile or name the game. Every step and every failure stays on
 // screen in the status line + log — never only a vanishing toast.
+// Each installed game is a shortcut on this screen: tap it (or
+// "Start Game") and it launches straight into its container — no
+// digging through files or the Windows desktop. Long-press a game
+// to uninstall it (game files deleted, entry removed).
 public class AutoGamesFragment extends Fragment {
     private LinearLayout gamesLayout;
     private TextView logView;
@@ -106,6 +110,12 @@ public class AutoGamesFragment extends Fragment {
         gamesLabel.setTypeface(null, Typeface.BOLD);
         root.addView(gamesLabel);
 
+        TextView gamesHint = new TextView(getActivity());
+        gamesHint.setText("Tap a game to play it. Long-press a game to uninstall it.");
+        gamesHint.setTextSize(13);
+        gamesHint.setTypeface(null, Typeface.ITALIC);
+        root.addView(gamesHint);
+
         gamesLayout = new LinearLayout(getActivity());
         gamesLayout.setOrientation(LinearLayout.VERTICAL);
         root.addView(gamesLayout);
@@ -160,7 +170,12 @@ public class AutoGamesFragment extends Fragment {
         final android.content.Context appContext = getActivity().getApplicationContext();
         final ArrayList<AutoGameStore.Game> games = store.loadGames();
         for (final AutoGameStore.Game game : games) {
-            if (!"Installing".equals(game.status) || game.containerId <= 0) continue;
+            // Installing: the installer just finished (or is still
+            // running). Ready but no exe yet: the exe was never found.
+            // In both cases look for the installed exe now.
+            boolean needsExe = "Installing".equals(game.status)
+                || ("Ready".equals(game.status) && (game.exePath == null || game.exePath.isEmpty()));
+            if (!needsExe || game.containerId <= 0) continue;
             final AutoGameStore.Game g = game;
             AutoGameManager.runBackground(() -> {
                 Container container = new ContainerManager(appContext).getContainerById(g.containerId);
@@ -199,6 +214,15 @@ public class AutoGamesFragment extends Fragment {
         int pad = dp(8);
         row.setPadding(0, pad, 0, pad);
 
+        // The row itself is the game shortcut: tap it and the game
+        // starts straight in its container — no file digging, no
+        // Windows desktop first. Long-press opens Uninstall.
+        row.setOnClickListener((v) -> playGame(game));
+        row.setOnLongClickListener((v) -> {
+            showUninstallMenu(game);
+            return true;
+        });
+
         TextView nameView = new TextView(getActivity());
         nameView.setText(game.name + (game.specName.isEmpty() ? "" : "  (" + game.specName + ")"));
         nameView.setTextSize(16);
@@ -221,8 +245,8 @@ public class AutoGamesFragment extends Fragment {
         installButton.setOnClickListener((v) -> installGame(game));
         buttons.addView(installButton);
 
-        Button playButton = smallButton("Play");
-        playButton.setEnabled(!busy && ("Ready".equals(game.status) || (game.exePath != null && !game.exePath.isEmpty())));
+        Button playButton = smallButton("▶ Start Game");
+        playButton.setEnabled(!busy && game.containerId > 0);
         playButton.setOnClickListener((v) -> playGame(game));
         buttons.addView(playButton);
 
@@ -242,6 +266,41 @@ public class AutoGamesFragment extends Fragment {
 
         row.addView(buttons);
         return row;
+    }
+
+    // Long-press menu: Uninstall deletes the game's files and
+    // removes it from My Games; Cancel does nothing.
+    private void showUninstallMenu(final AutoGameStore.Game game) {
+        if (getActivity() == null) return;
+        new AlertDialog.Builder(getActivity())
+            .setTitle("Uninstall " + game.name + "?")
+            .setMessage("Delete the game files and remove it from My Games?")
+            .setPositiveButton("Uninstall", (dialog, which) -> doUninstall(game))
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
+    private void doUninstall(final AutoGameStore.Game game) {
+        if (getActivity() == null || busy) return;
+        busy = true;
+        refreshGames();
+        setStatus("Uninstalling " + game.name + "…");
+        final android.content.Context appContext = getActivity().getApplicationContext();
+        // The container goes too, but only when no other game uses it.
+        boolean shared = false;
+        for (AutoGameStore.Game g : store.loadGames()) {
+            if (!g.name.equals(game.name) && g.containerId > 0 && g.containerId == game.containerId) {
+                shared = true;
+                break;
+            }
+        }
+        final boolean containerShared = shared;
+        AutoGameManager.uninstallGame(appContext, game, containerShared, this::log, (ok) -> {
+            busy = false;
+            store.removeGame(game.name);
+            setStatus("Uninstalled: " + game.name);
+            refreshGames();
+        });
     }
 
     private Button smallButton(String text) {
@@ -461,6 +520,11 @@ public class AutoGamesFragment extends Fragment {
                     log("No preset online and no graphics clues found — using phone default: " + pendingSpec.name);
                 }
             }
+            // The container is built for THIS game by the app itself:
+            // the picked profile is lowered to what this phone can
+            // handle (resolution, Box64 preset) before the container
+            // is created. Nothing is picked by hand.
+            pendingSpec = autoSpec(pendingSpec);
             runOnUi(() -> installWithSpec(game, extractDir, setupExe, pendingSpec));
         });
     }
@@ -478,8 +542,11 @@ public class AutoGamesFragment extends Fragment {
         refreshGames();
         game.specName = spec.name;
         game.status = "Installing";
+        game.fallbackStep = 0;
         store.saveGame(game);
         setStatus("Creating container (" + spec.name + ")…");
+        log("Auto-build: Wine + " + spec.dxwrapper + " + " + spec.graphicsDriver
+            + " at " + spec.screenSize + " — all from inside the app, nothing to download.");
         AutoGameManager.createContainerForGame(getActivity(), spec, game.name, this::log, (container) -> {
             busy = false;
             refreshGames();
@@ -567,7 +634,7 @@ public class AutoGamesFragment extends Fragment {
                 refreshGames();
                 if (getActivity() == null) return;
                 if (exeToPlay == null || !new File(exeToPlay).isFile()) {
-                    log("Game exe not found yet — tap Container Search, or Install again.");
+                    setStatus("Game exe not found yet — the installer may still be running. Come back here after it finishes, then tap Start Game.");
                     return;
                 }
                 log("Playing: " + new File(exeToPlay).getName());
@@ -581,9 +648,10 @@ public class AutoGamesFragment extends Fragment {
         setStatus("Container Search: " + game.name + "…");
         GameSpecLookup.lookup(game.name, (spec) -> {
             if (getActivity() == null) return;
+            GameSpec first;
             if (spec != null) {
                 log("Found preset: " + spec.name + " — " + spec.notes);
-                applySpecToGame(game, spec);
+                first = spec;
             }
             else {
                 // No preset: detect from the game files. The app
@@ -600,9 +668,59 @@ public class AutoGamesFragment extends Fragment {
                 else {
                     log("No preset online and no graphics clues found — using phone default: " + detected.name);
                 }
-                applySpecToGame(game, detected);
+                first = detected;
             }
+            // Auto-fallback: each tap tries the NEXT profile in the
+            // chain by itself (WineD3D ones included), skipping the
+            // one the container already has. If the game still does
+            // not work, tap Container Search again for the next one.
+            ArrayList<GameSpec> chain = GameSpec.fallbackChain(first);
+            GameSpec current = currentSpec(game);
+            GameSpec chosen = null;
+            int n = chain.size();
+            int start = n == 0 ? 0 : game.fallbackStep % n;
+            for (int i = 0; i < n; i++) {
+                GameSpec c = chain.get((start + i) % n);
+                if (current == null || !c.sameSettingsAs(current)) {
+                    chosen = c;
+                    game.fallbackStep = start + i + 1;
+                    break;
+                }
+            }
+            if (chosen == null) {
+                log("Container already fits the best profile — nothing to change.");
+                return;
+            }
+            chosen = autoSpec(chosen);
+            log("Trying profile: " + chosen.name + " (" + chosen.dxwrapper + ", " + chosen.screenSize + ") — tap Start Game; if it still fails, tap Container Search again.");
+            applySpecToGame(game, chosen);
         });
+    }
+
+    // Lower a picked profile to what this phone can handle, and say
+    // so on screen when something was lowered. The app does this by
+    // itself — nobody picks settings by hand.
+    private GameSpec autoSpec(GameSpec base) {
+        if (base == null || deviceSpecs == null) return base;
+        GameSpec lowered = GameSpec.forPhone(base, deviceSpecs.tier());
+        if (!lowered.screenSize.equals(base.screenSize) || !lowered.box64Preset.equals(base.box64Preset)) {
+            log("Phone tier " + deviceSpecs.tierName() + " — graphics lowered automatically: " + lowered.screenSize + ", " + lowered.box64Preset);
+        }
+        return lowered;
+    }
+
+    // The container settings the game has right now, or null when it
+    // has no container yet.
+    private GameSpec currentSpec(AutoGameStore.Game game) {
+        if (getActivity() == null || game.containerId <= 0) return null;
+        Container container = new ContainerManager(getActivity().getApplicationContext()).getContainerById(game.containerId);
+        if (container == null) return null;
+        GameSpec spec = new GameSpec(game.specName);
+        spec.dxwrapper = container.getDXWrapper();
+        spec.graphicsDriver = container.getGraphicsDriver();
+        spec.screenSize = container.getScreenSize();
+        spec.box64Preset = container.getBox64Preset();
+        return spec;
     }
 
     // The game's files: the extracted folder if it is still there,

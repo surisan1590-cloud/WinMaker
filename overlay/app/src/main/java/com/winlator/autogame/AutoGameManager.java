@@ -175,9 +175,12 @@ public class AutoGameManager {
     }
 
     // Find the game's exe after the installer ran:
-    // 1) shortcuts the installer made (Start Menu), 2) the game's own
-    // folder under C:\Games, 3) Program Files with a matching name.
-    // Setup/uninstall exes are never picked as the game.
+    // 1) shortcuts the installer made (Start Menu / Desktop),
+    // 2) the game's own folder under C:\Games,
+    // 3) Program Files with a matching name.
+    // Setup/uninstall exes are never picked as the game. When several
+    // real game exes exist, the one whose name matches the game wins;
+    // otherwise the biggest one (the main exe is usually largest).
     public static String findInstalledExe(Context context, Container container, String gameName) {
         String want = gameName.toLowerCase().replaceAll("[^a-z0-9]", "");
         try {
@@ -198,15 +201,26 @@ public class AutoGameManager {
         File driveC = new File(container.getRootDir(), ".wine/drive_c");
         File gameDir = new File(driveC, "Games/" + gameName);
         if (gameDir.isDirectory()) {
-            ArrayList<File> exes = findExes(gameDir);
-            for (File exe : exes) {
-                if (!isHelperExe(exe.getName())) return exe.getPath();
-            }
+            File best = pickGameExe(findExes(gameDir), want);
+            if (best != null) return best.getPath();
         }
 
         for (String sub : new String[]{"Program Files", "Program Files (x86)"}) {
             File dir = new File(driveC, sub);
             if (!dir.isDirectory()) continue;
+            // A folder named like the game holds the game: its main exe.
+            File[] subs = dir.listFiles();
+            if (subs != null) {
+                for (File f : subs) {
+                    if (!f.isDirectory()) continue;
+                    String n = f.getName().toLowerCase().replaceAll("[^a-z0-9]", "");
+                    if (!n.isEmpty() && (want.contains(n) || n.contains(want))) {
+                        File best = pickGameExe(findExes(f), want);
+                        if (best != null) return best.getPath();
+                    }
+                }
+            }
+            // Otherwise any exe whose name matches the game.
             ArrayList<File> exes = new ArrayList<>();
             collectExes(dir, exes, 3);
             for (File exe : exes) {
@@ -216,6 +230,102 @@ public class AutoGameManager {
             }
         }
         return null;
+    }
+
+    // The game's main exe from a list: a name match wins, otherwise
+    // the biggest non-helper exe (the main exe is usually largest).
+    public static File pickGameExe(ArrayList<File> exes, String wantNorm) {
+        File largest = null;
+        for (File exe : exes) {
+            if (isHelperExe(exe.getName())) continue;
+            String base = exe.getName().toLowerCase().replace(".exe", "").replaceAll("[^a-z0-9]", "");
+            if (!base.isEmpty() && (wantNorm.contains(base) || base.contains(wantNorm))) return exe;
+            if (largest == null || exe.length() > largest.length()) largest = exe;
+        }
+        return largest;
+    }
+
+    // Uninstall a game: delete its installed files from the container
+    // (C:\Games\<name>, matching Program Files folders, matching
+    // desktop shortcuts), its extracted folder and its archive copy
+    // on the phone — and, only when no other stored game uses the
+    // same container, the container itself. Other games are never
+    // touched. The store entry is removed by the caller afterwards.
+    public static void uninstallGame(final Context context, final AutoGameStore.Game game, final boolean containerShared, final LogListener log, final Callback<Boolean> callback) {
+        runBackground(() -> {
+            Container container = null;
+            if (game.containerId > 0) {
+                try {
+                    container = new ContainerManager(context).getContainerById(game.containerId);
+                }
+                catch (Exception e) {}
+            }
+            if (container != null) {
+                File driveC = new File(container.getRootDir(), ".wine/drive_c");
+                deleteQuietly(new File(driveC, "Games/" + game.name), log, "game folder");
+                String want = game.name.toLowerCase().replaceAll("[^a-z0-9]", "");
+                for (String sub : new String[]{"Program Files", "Program Files (x86)"}) {
+                    File dir = new File(driveC, sub);
+                    if (!dir.isDirectory()) continue;
+                    File[] subs = dir.listFiles();
+                    if (subs == null) continue;
+                    for (File f : subs) {
+                        if (!f.isDirectory()) continue;
+                        String n = f.getName().toLowerCase().replaceAll("[^a-z0-9]", "");
+                        if (!n.isEmpty() && (want.contains(n) || n.contains(want))) {
+                            deleteQuietly(f, log, "program folder");
+                        }
+                    }
+                }
+                deleteMatchingDesktopShortcuts(container, game, log);
+            }
+            // Staging folder + archive copy on the phone.
+            deleteQuietly(new File(getGamesDir(context), game.name + "_extracted"), log, "extracted files");
+            if (game.zipName != null && !game.zipName.isEmpty()) {
+                deleteQuietly(new File(getGamesDir(context), game.zipName), log, "game archive");
+            }
+            final Container containerToRemove = (!containerShared && container != null) ? container : null;
+            if (containerToRemove != null) {
+                // Upstream removeContainerAsync builds a Handler on the
+                // calling thread, so call it from the UI thread.
+                runOnUi(() -> new ContainerManager(context).removeContainerAsync(containerToRemove, () -> {
+                    log(log, "Container #" + game.containerId + " removed (only this game used it)");
+                    callback.call(true);
+                }));
+            }
+            else {
+                runOnUi(() -> callback.call(true));
+            }
+        });
+    }
+
+    private static void deleteQuietly(File f, LogListener log, String what) {
+        if (f == null || !f.exists()) return;
+        FileUtils.delete(f);
+        if (!f.exists()) log(log, "Deleted " + what + ": " + f.getName());
+        else log(log, "Could not delete " + what + ": " + f.getName());
+    }
+
+    // Desktop (.desktop) shortcuts whose name matches the game, so a
+    // dead shortcut is not left behind after uninstall.
+    private static void deleteMatchingDesktopShortcuts(Container container, AutoGameStore.Game game, LogListener log) {
+        String want = game.name.toLowerCase().replaceAll("[^a-z0-9]", "");
+        File usersDir = new File(container.getRootDir(), ".wine/drive_c/users");
+        File[] users = usersDir.listFiles();
+        if (users == null) return;
+        for (File user : users) {
+            if (!user.isDirectory()) continue;
+            File desktop = new File(user, "Desktop");
+            File[] files = desktop.listFiles();
+            if (files == null) continue;
+            for (File f : files) {
+                if (!f.getName().toLowerCase().endsWith(".desktop")) continue;
+                String n = f.getName().toLowerCase().replace(".desktop", "").replaceAll("[^a-z0-9]", "");
+                if (!n.isEmpty() && (want.contains(n) || n.contains(want))) {
+                    deleteQuietly(f, log, "desktop shortcut");
+                }
+            }
+        }
     }
 
     private static void collectExes(File dir, ArrayList<File> out, int depth) {

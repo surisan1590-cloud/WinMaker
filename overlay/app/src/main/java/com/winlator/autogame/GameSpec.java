@@ -8,6 +8,8 @@ import com.winlator.container.GraphicsDrivers;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.ArrayList;
+
 // A container preset for one game: which graphics wrapper, driver,
 // screen size and Box64 preset to use. Wine version is always the
 // main bundled Wine in v1 (other Wine versions need a manual install
@@ -36,6 +38,19 @@ public class GameSpec {
         spec.screenSize = "800x600";
         spec.box64Preset = Box64Preset.STABILITY;
         spec.notes = "Old or 2D games. Uses WineD3D so it runs light.";
+        return spec;
+    }
+
+    // Very old 3D games (DirectX 8, e.g. GTA Vice City). DXVK does
+    // NOT support DirectX 8 — it black-screens — so WineD3D is
+    // required here. Low resolution: old games run best small.
+    public static GameSpec oldDX8() {
+        GameSpec spec = new GameSpec("Old DX8 3D");
+        spec.dxwrapper = DXWrappers.WINED3D;
+        spec.graphicsDriver = GraphicsDrivers.VIRGL + "," + GraphicsDrivers.GLADIO;
+        spec.screenSize = "800x600";
+        spec.box64Preset = Box64Preset.STABILITY;
+        spec.notes = "Very old 3D games (DirectX 8, e.g. GTA Vice City). WineD3D — DXVK does not support DX8.";
         return spec;
     }
 
@@ -76,6 +91,53 @@ public class GameSpec {
         if (tier == DeviceSpecs.TIER_LOW) return light2D();
         if (tier == DeviceSpecs.TIER_HIGH) return dx11();
         return oldDX9();
+    }
+
+    // Auto-fallback order for Container Search: the picked profile
+    // first, then the next best profiles, one per tap. The app tries
+    // them by itself — the user never picks a profile by hand.
+    // Duplicates (same settings) are dropped.
+    public static ArrayList<GameSpec> fallbackChain(GameSpec first) {
+        ArrayList<GameSpec> chain = new ArrayList<>();
+        addUnique(chain, first);
+        addUnique(chain, oldDX8());
+        addUnique(chain, light2D());
+        addUnique(chain, oldDX9());
+        addUnique(chain, dx11());
+        addUnique(chain, heavy());
+        return chain;
+    }
+
+    private static void addUnique(ArrayList<GameSpec> chain, GameSpec spec) {
+        if (spec == null) return;
+        for (GameSpec s : chain) if (s.sameSettingsAs(spec)) return;
+        chain.add(spec);
+    }
+
+    // Auto-lower a picked profile to what this phone can handle:
+    // resolution and Box64 preset are chosen from the phone tier.
+    // A DX8 game already gets WineD3D + low resolution from its own
+    // profile; this only lowers the graphics level further on
+    // weaker phones. The app does this by itself — nobody picks
+    // settings by hand. Returns a copy; the input is untouched.
+    public static GameSpec forPhone(GameSpec base, int tier) {
+        if (base == null) return null;
+        GameSpec spec = new GameSpec(base.name);
+        spec.dxwrapper = base.dxwrapper;
+        spec.graphicsDriver = base.graphicsDriver;
+        spec.screenSize = base.screenSize;
+        spec.box64Preset = base.box64Preset;
+        spec.envVars = base.envVars;
+        spec.notes = base.notes;
+        if (tier == DeviceSpecs.TIER_LOW) {
+            spec.screenSize = "800x600";
+            spec.box64Preset = Box64Preset.STABILITY;
+        }
+        else if (tier == DeviceSpecs.TIER_MID) {
+            if ("1280x720".equals(spec.screenSize)) spec.screenSize = "1024x768";
+            if (Box64Preset.PERFORMANCE.equals(spec.box64Preset)) spec.box64Preset = Box64Preset.INTERMEDIATE;
+        }
+        return spec;
     }
 
     public static GameSpec fromJSON(JSONObject obj) {

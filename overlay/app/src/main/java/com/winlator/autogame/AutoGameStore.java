@@ -22,6 +22,9 @@ public class AutoGameStore {
         public String setupPath = "";
         public String specName = "";
         public String status = "Added";
+        // Where Container Search is in the auto-fallback chain: each
+        // tap tries the next profile by itself (0 = first profile).
+        public int fallbackStep = 0;
 
         public JSONObject toJSON() {
             JSONObject obj = new JSONObject();
@@ -34,6 +37,7 @@ public class AutoGameStore {
                 obj.put("setupPath", setupPath);
                 obj.put("specName", specName);
                 obj.put("status", status);
+                obj.put("fallbackStep", fallbackStep);
             }
             catch (Exception e) {}
             return obj;
@@ -49,6 +53,7 @@ public class AutoGameStore {
             game.setupPath = obj.optString("setupPath", "");
             game.specName = obj.optString("specName", "");
             game.status = obj.optString("status", "Added");
+            game.fallbackStep = obj.optInt("fallbackStep", 0);
             return game;
         }
     }

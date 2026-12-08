@@ -8,13 +8,15 @@ import java.util.Locale;
 // Detects a game's graphics API from its extracted files, so the app
 // can pick a container profile by itself — no game name needed, and
 // the user is never asked to pick a profile. Detection is a
-// best-effort heuristic: shipped DLL names (d3d9/d3d11/d3d12/OpenGL/
-// Vulkan), DLL names imported by the game's .exe files, and known
-// engine markers (Unity, Unreal, GameMaker, Ren'Py, LÖVE, ...).
+// best-effort heuristic: shipped DLL names (d3d8/d3d9/d3d11/d3d12/
+// OpenGL/Vulkan), DLL names imported by the game's .exe files, and
+// known engine markers (Unity, Unreal, GameMaker, Ren'Py, LÖVE, ...).
+// DirectX 8 is kept apart from DirectX 9 on purpose: DXVK does NOT
+// support DX8 (black screen), so a DX8 game must get WineD3D.
 // If nothing is found at all, detect() falls back to the phone-tier
 // default (GameSpec.forTier).
 public class GameApiDetector {
-    public enum Api { DX12, DX11, DX9, OPENGL, VULKAN, UNITY, UNREAL, TWO_D, UNKNOWN }
+    public enum Api { DX12, DX11, DX9, DX8, OPENGL, VULKAN, UNITY, UNREAL, TWO_D, UNKNOWN }
 
     // Bounds so a huge game folder cannot make the scan slow.
     private static final int MAX_FILES_SCANNED = 20000;
@@ -27,6 +29,7 @@ public class GameApiDetector {
             case DX12: return GameSpec.heavy();
             case DX11: case VULKAN: case UNITY: case UNREAL: return GameSpec.dx11();
             case DX9: case OPENGL: return GameSpec.oldDX9();
+            case DX8: return GameSpec.oldDX8();
             case TWO_D: return GameSpec.light2D();
             default: return GameSpec.forTier(phoneTier);
         }
@@ -41,6 +44,7 @@ public class GameApiDetector {
         if (flags.d3d12) return Api.DX12;
         if (flags.d3d11) return Api.DX11;
         if (flags.vulkan) return Api.VULKAN;
+        if (flags.d3d8) return Api.DX8;
         if (flags.d3d9) return Api.DX9;
         if (flags.opengl) return Api.OPENGL;
         if (flags.unity) return Api.UNITY;
@@ -50,7 +54,7 @@ public class GameApiDetector {
     }
 
     private static class Flags {
-        boolean d3d12, d3d11, d3d9, opengl, vulkan, unity, unreal, twoD;
+        boolean d3d12, d3d11, d3d9, d3d8, opengl, vulkan, unity, unreal, twoD;
         int filesSeen = 0;
     }
 
@@ -84,7 +88,8 @@ public class GameApiDetector {
     private static void checkFileName(String name, String path, Flags flags) {
         if (name.contains("d3d12")) flags.d3d12 = true;
         else if (name.contains("d3d11") || name.equals("dxgi.dll")) flags.d3d11 = true;
-        else if (name.contains("d3d9") || name.contains("d3d8") || name.contains("d3d10")) flags.d3d9 = true;
+        else if (name.contains("d3d8")) flags.d3d8 = true;
+        else if (name.contains("d3d9") || name.contains("d3d10")) flags.d3d9 = true;
         if (name.contains("opengl32")) flags.opengl = true;
         if (name.contains("vulkan-1")) flags.vulkan = true;
         if (name.contains("unityplayer")) flags.unity = true;
@@ -117,7 +122,8 @@ public class GameApiDetector {
                 String text = new String(buf, 0, read, "ISO-8859-1").toLowerCase(Locale.US);
                 if (text.contains("d3d12.dll")) flags.d3d12 = true;
                 if (text.contains("d3d11.dll") || text.contains("dxgi.dll")) flags.d3d11 = true;
-                if (text.contains("d3d9.dll") || text.contains("d3d8.dll") || text.contains("d3d10.dll")) flags.d3d9 = true;
+                if (text.contains("d3d8.dll")) flags.d3d8 = true;
+                if (text.contains("d3d9.dll") || text.contains("d3d10.dll")) flags.d3d9 = true;
                 if (text.contains("opengl32.dll")) flags.opengl = true;
                 if (text.contains("vulkan-1.dll")) flags.vulkan = true;
                 if (text.contains("unityplayer.dll")) flags.unity = true;
