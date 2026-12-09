@@ -22,11 +22,15 @@ import androidx.fragment.app.Fragment;
 import com.winlator.MainActivity;
 import com.winlator.container.Container;
 import com.winlator.container.ContainerManager;
+import com.winlator.container.Drive;
 import com.winlator.core.AppUtils;
+import com.winlator.core.Callback;
 import com.winlator.core.FileUtils;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
 
 // Auto Games: add a PC game (ZIP, RAR, 7z or an unpacked folder),
 // the app extracts it, finds the container setup that fits this
@@ -39,17 +43,35 @@ import java.util.ArrayList;
 // Each installed game is a shortcut on this screen: tap it (or
 // "Start Game") and it launches straight into its container — no
 // digging through files or the Windows desktop. Long-press a game
-// to uninstall it (game files deleted, entry removed).
+// to uninstall it (game files deleted, entry removed). The Drives
+// section lists C: (installed games) and D: (Downloads) inside
+// the container — tap a file to play it, no desktop needed. When
+// the screen opens and the phone is online, the app itself finds
+// and applies the right container setup for games that are not
+// working yet. If an update download fails, the exact reason
+// stays on screen and "Download in Chrome" opens the same APK
+// link in the browser.
 public class AutoGamesFragment extends Fragment {
     private LinearLayout gamesLayout;
+    private LinearLayout drivesLayout;
     private TextView logView;
     private TextView statusView;
     private TextView updateStatusView;
     private TextView updateVersionView;
+    private Button chromeDownloadButton;
+    private UpdateChecker.UpdateInfo pendingUpdateInfo;
     private AutoGameStore store;
     private DeviceSpecs deviceSpecs;
     private final StringBuilder logText = new StringBuilder();
     private boolean busy = false;
+    // Drives expanded by key ("C:<game>", "C:<game>:<folder>",
+    // "D:<containerId>", "D:<containerId>:<folder>") — kept across
+    // refreshes so an open drive stays open.
+    private final HashSet<String> expandedDriveKeys = new HashSet<>();
+    // Games the automatic container update already tried this
+    // session, so opening the screen again does not re-apply the
+    // same setup. Cleared for a game when it is removed.
+    private final HashSet<String> autoUpdatedGames = new HashSet<>();
 
     // Pending install state, kept while the user picks the setup exe.
     private AutoGameStore.Game pendingGame;
@@ -121,6 +143,25 @@ public class AutoGamesFragment extends Fragment {
         gamesLayout.setOrientation(LinearLayout.VERTICAL);
         root.addView(gamesLayout);
 
+        // Drives: C: and D: inside the container, Android-style —
+        // tap a drive to see its games, tap a game file to play it.
+        // No digging through the Windows desktop.
+        TextView drivesLabel = new TextView(getActivity());
+        drivesLabel.setText("Drives");
+        drivesLabel.setTextSize(17);
+        drivesLabel.setTypeface(null, Typeface.BOLD);
+        root.addView(drivesLabel);
+
+        TextView drivesHint = new TextView(getActivity());
+        drivesHint.setText("C: and D: inside the container — tap a drive to see its games, tap a game file to play it. No Windows desktop needed.");
+        drivesHint.setTextSize(13);
+        drivesHint.setTypeface(null, Typeface.ITALIC);
+        root.addView(drivesHint);
+
+        drivesLayout = new LinearLayout(getActivity());
+        drivesLayout.setOrientation(LinearLayout.VERTICAL);
+        root.addView(drivesLayout);
+
         TextView logLabel = new TextView(getActivity());
         logLabel.setText("Log");
         logLabel.setTextSize(17);
@@ -161,6 +202,17 @@ public class AutoGamesFragment extends Fragment {
         updateStatusView.setTextSize(13);
         root.addView(updateStatusView);
 
+        // Fallback when the in-app download fails: the same APK link
+        // in Chrome, so the update can still be downloaded by hand.
+        // Enabled only while an update is known (see checkForUpdate).
+        chromeDownloadButton = new Button(getActivity());
+        chromeDownloadButton.setText("Download in Chrome");
+        chromeDownloadButton.setEnabled(false);
+        chromeDownloadButton.setOnClickListener((v) -> {
+            if (pendingUpdateInfo != null) openChromeDownload(pendingUpdateInfo);
+        });
+        root.addView(chromeDownloadButton);
+
         log("Auto Games ready. Phone tier: " + deviceSpecs.tierName() + ".");
         refreshGames();
         if (UpdateChecker.isAutoCheckOn(getActivity())) checkForUpdate(false);
@@ -196,6 +248,10 @@ public class AutoGamesFragment extends Fragment {
                 }
             });
         }
+        // Internet is on (or just came back): the app itself finds
+        // the right container setup for games that are not working
+        // yet and applies it. Ready games are never touched.
+        autoUpdateContainers();
     }
 
     private void refreshGames() {
@@ -212,6 +268,7 @@ public class AutoGamesFragment extends Fragment {
         for (AutoGameStore.Game game : games) {
             gamesLayout.addView(buildGameRow(game));
         }
+        refreshDrives();
     }
 
     private View buildGameRow(final AutoGameStore.Game game) {
@@ -243,6 +300,27 @@ public class AutoGamesFragment extends Fragment {
         statusView.setTextSize(13);
         row.addView(statusView);
 
+        // Installed files: every .exe in the game's folder inside
+        // its container (C:\Games\<name>), so the setup exe can be
+        // tapped again and the game exe picked without digging
+        // through the desktop. Scanned in the background.
+        LinearLayout exeLayout = new LinearLayout(getActivity());
+        exeLayout.setOrientation(LinearLayout.VERTICAL);
+        row.addView(exeLayout);
+        if (game.containerId > 0) {
+            TextView scanningView = new TextView(getActivity());
+            scanningView.setText("Looking for installed files…");
+            scanningView.setTextSize(12);
+            exeLayout.addView(scanningView);
+            loadExeList(game, exeLayout);
+        }
+        else {
+            TextView noContainerView = new TextView(getActivity());
+            noContainerView.setText("No container yet — tap Install first.");
+            noContainerView.setTextSize(12);
+            exeLayout.addView(noContainerView);
+        }
+
         LinearLayout buttons = new LinearLayout(getActivity());
         buttons.setOrientation(LinearLayout.HORIZONTAL);
 
@@ -264,6 +342,10 @@ public class AutoGamesFragment extends Fragment {
         Button deleteButton = smallButton("Delete");
         deleteButton.setEnabled(!busy);
         deleteButton.setOnClickListener((v) -> {
+            autoUpdatedGames.remove(game.name);
+            for (String k : new ArrayList<>(expandedDriveKeys)) {
+                if (k.startsWith("C:" + game.name)) expandedDriveKeys.remove(k);
+            }
             store.removeGame(game.name);
             log("Removed: " + game.name + " (its container stays in the Containers tab)");
             refreshGames();
@@ -272,6 +354,49 @@ public class AutoGamesFragment extends Fragment {
 
         row.addView(buttons);
         return row;
+    }
+
+    // Shortcut exe list: every .exe in the game's installed folder
+    // (C:\Games\<name> inside its container). Tapping a setup /
+    // install exe runs the installer; tapping a game exe plays it
+    // (and remembers it as the game's exe, so Start Game uses it).
+    // Scanned in the background; the row updates when it finishes.
+    private void loadExeList(final AutoGameStore.Game game, final LinearLayout exeLayout) {
+        if (getActivity() == null) return;
+        final android.content.Context appContext = getActivity().getApplicationContext();
+        AutoGameManager.runBackground(() -> {
+            Container container = null;
+            ArrayList<File> exes = new ArrayList<>();
+            try {
+                container = new ContainerManager(appContext).getContainerById(game.containerId);
+                if (container != null) {
+                    File gameDir = new File(container.getRootDir(), ".wine/drive_c/Games/" + game.name);
+                    if (gameDir.isDirectory()) exes = AutoGameManager.findExes(gameDir);
+                }
+            }
+            catch (Exception e) {
+                exes = new ArrayList<>();
+            }
+            final Container foundContainer = container;
+            final ArrayList<File> foundExes = exes;
+            runOnUi(() -> {
+                if (getActivity() == null || exeLayout == null) return;
+                exeLayout.removeAllViews();
+                if (foundContainer == null || foundExes.isEmpty()) {
+                    TextView none = new TextView(getActivity());
+                    none.setText("No .exe files here yet — finish the setup first.");
+                    none.setTextSize(12);
+                    exeLayout.addView(none);
+                    return;
+                }
+                for (File exe : foundExes) {
+                    Button exeButton = smallButton(exe.getName());
+                    final File exeFile = exe;
+                    exeButton.setOnClickListener((v) -> launchGameExe(game, foundContainer, exeFile));
+                    exeLayout.addView(exeButton);
+                }
+            });
+        });
     }
 
     // Long-press menu: Uninstall deletes the game's files and
@@ -303,6 +428,7 @@ public class AutoGamesFragment extends Fragment {
         final boolean containerShared = shared;
         AutoGameManager.uninstallGame(appContext, game, containerShared, this::log, (ok) -> {
             busy = false;
+            autoUpdatedGames.remove(game.name);
             store.removeGame(game.name);
             setStatus("Uninstalled: " + game.name);
             refreshGames();
@@ -652,30 +778,13 @@ public class AutoGamesFragment extends Fragment {
     private void containerSearch(final AutoGameStore.Game game) {
         if (getActivity() == null || busy) return;
         setStatus("Container Search: " + game.name + "…");
-        GameSpecLookup.lookup(game.name, (spec) -> {
-            if (getActivity() == null) return;
-            GameSpec first;
-            if (spec != null) {
-                log("Found preset: " + spec.name + " — " + spec.notes);
-                first = spec;
-            }
-            else {
-                // No preset: detect from the game files. The app
-                // chooses by itself — the user is never asked to
-                // pick a profile.
-                File dir = gameFilesDir(game);
-                GameApiDetector.Api api = dir != null ? GameApiDetector.detectApi(dir) : GameApiDetector.Api.UNKNOWN;
-                GameSpec detected = dir != null
-                    ? GameApiDetector.detect(dir, deviceSpecs.tier())
-                    : GameSpec.forTier(deviceSpecs.tier());
-                if (api != GameApiDetector.Api.UNKNOWN) {
-                    log("No preset online — detected " + api + " — using " + detected.name);
-                }
-                else {
-                    log("No preset online and no graphics clues found — using phone default: " + detected.name);
-                }
-                first = detected;
-            }
+        // The lookup runs off the UI thread and the container
+        // update below touches the container files: any failure
+        // here used to kill the app with no message. It must
+        // stay on screen instead — the app never closes.
+        resolveSpec(game, (first) -> {
+            try {
+            if (getActivity() == null || first == null) return;
             // Auto-fallback: each tap tries the NEXT profile in the
             // chain by itself (WineD3D ones included), skipping the
             // one the container already has. If the game still does
@@ -694,12 +803,23 @@ public class AutoGamesFragment extends Fragment {
                 }
             }
             if (chosen == null) {
-                log("Container already fits the best profile — nothing to change.");
+                setStatus("Container already fits the best profile — nothing to change.");
                 return;
             }
             chosen = autoSpec(chosen);
             log("Trying profile: " + chosen.name + " (" + chosen.dxwrapper + ", " + chosen.screenSize + ") — tap Start Game; if it still fails, tap Container Search again.");
-            applySpecToGame(game, chosen);
+            final GameSpec specToApply = chosen;
+            runOnUi(() -> applySpecToGame(game, specToApply));
+            }
+            catch (Exception e) {
+                String why = e.getMessage() != null ? e.getMessage() : e.toString();
+                log("Container Search failed: " + why);
+                setStatus("Container Search failed: " + why + " — try again.");
+                runOnUi(() -> {
+                    busy = false;
+                    refreshGames();
+                });
+            }
         });
     }
 
@@ -758,6 +878,10 @@ public class AutoGamesFragment extends Fragment {
         refreshGames();
         final android.content.Context appContext = getActivity().getApplicationContext();
         AutoGameManager.runBackground(() -> {
+            // applyTo/saveData used to throw here with no catch:
+            // the executor thread died uncaught and the whole app
+            // closed. Any failure now stays on screen instead.
+            try {
             Container container = new ContainerManager(appContext).getContainerById(game.containerId);
             if (container == null) {
                 log("Container #" + game.containerId + " not found.");
@@ -774,7 +898,7 @@ public class AutoGamesFragment extends Fragment {
             current.screenSize = container.getScreenSize();
             current.box64Preset = container.getBox64Preset();
             if (spec.sameSettingsAs(current)) {
-                log("Container already fits this preset — nothing to change.");
+                setStatus("Container already fits this preset — nothing to change.");
             }
             else {
                 spec.applyTo(container);
@@ -786,7 +910,446 @@ public class AutoGamesFragment extends Fragment {
                 busy = false;
                 refreshGames();
             });
+            }
+            catch (Exception e) {
+                String why = e.getMessage() != null ? e.getMessage() : e.toString();
+                log("Container update failed: " + why);
+                setStatus("Container update failed: " + why + " — tap Container Search again.");
+                runOnUi(() -> {
+                    busy = false;
+                    refreshGames();
+                });
+            }
         });
+    }
+
+    // Tap an exe: a setup/install exe runs its installer; a game
+    // exe plays it and is remembered as the game's exe, so Start
+    // Game uses it. Shared by the shortcut exe list and the
+    // Drives view.
+    private void launchGameExe(final AutoGameStore.Game game, final Container container, final File exeFile) {
+        if (getActivity() == null || container == null) return;
+        String lower = exeFile.getName().toLowerCase();
+        if (!lower.contains("setup") && !lower.contains("install")) {
+            game.exePath = exeFile.getPath();
+            game.status = "Ready";
+            store.saveGame(game);
+        }
+        log("Starting: " + exeFile.getName());
+        AutoGameManager.launchExe(getActivity(), container, exeFile.getPath());
+    }
+
+    // Add a game archive straight from the D: listing — same path
+    // as picking it with the system picker (copy, extract, find
+    // the setup). Uri.fromFile works here: querySize handles
+    // file://, and the copy reads it through the ContentResolver.
+    private void addArchiveFile(final File file) {
+        if (getActivity() == null || busy) return;
+        log("Adding from D:: " + file.getName());
+        onArchivePicked(Uri.fromFile(file));
+    }
+
+    private static String normName(String s) {
+        return s.toLowerCase().replaceAll("[^a-z0-9]", "");
+    }
+
+    // Game folders on C:: C:\Games\<name> plus any Program Files
+    // folder named like the game — the same match the installer
+    // search and the uninstaller use.
+    private ArrayList<File> driveGameFolders(Container container, AutoGameStore.Game game) {
+        ArrayList<File> out = new ArrayList<>();
+        File driveC = new File(container.getRootDir(), ".wine/drive_c");
+        File gamesDir = new File(driveC, "Games/" + game.name);
+        if (gamesDir.isDirectory()) out.add(gamesDir);
+        String want = normName(game.name);
+        for (String sub : new String[]{"Program Files", "Program Files (x86)"}) {
+            File dir = new File(driveC, sub);
+            if (!dir.isDirectory()) continue;
+            File[] subs = dir.listFiles();
+            if (subs == null) continue;
+            for (File f : subs) {
+                if (!f.isDirectory()) continue;
+                String n = normName(f.getName());
+                if (!n.isEmpty() && (want.contains(n) || n.contains(want))) out.add(f);
+            }
+        }
+        return out;
+    }
+
+    // Drives: C: and D: inside the container, Android-style.
+    // C: holds the installed games; D: is the phone's Downloads
+    // folder as mapped into the container (Container.getDrives():
+    // D: = Downloads, E: = internal storage). E: is not shown —
+    // the user asked for C: and D:.
+    private void refreshDrives() {
+        if (getActivity() == null || drivesLayout == null) return;
+        drivesLayout.removeAllViews();
+        ArrayList<AutoGameStore.Game> games = store.loadGames();
+        HashSet<Integer> dShown = new HashSet<>();
+        boolean any = false;
+        for (AutoGameStore.Game game : games) {
+            if (game.containerId <= 0) continue;
+            any = true;
+            addCDriveRow(game);
+            if (!dShown.contains(game.containerId)) {
+                dShown.add(game.containerId);
+                addDDriveRow(game.containerId);
+            }
+        }
+        if (!any) {
+            TextView none = new TextView(getActivity());
+            none.setText("No drives yet — install a game first.");
+            none.setTextSize(13);
+            drivesLayout.addView(none);
+        }
+    }
+
+    private void addCDriveRow(final AutoGameStore.Game game) {
+        final String key = "C:" + game.name;
+        final boolean expanded = expandedDriveKeys.contains(key);
+        Button driveButton = new Button(getActivity());
+        driveButton.setText((expanded ? "▼ " : "▶ ") + "C:  •  " + game.name + "  (Container #" + game.containerId + ")");
+        driveButton.setOnClickListener((v) -> {
+            if (expandedDriveKeys.contains(key)) expandedDriveKeys.remove(key);
+            else expandedDriveKeys.add(key);
+            refreshDrives();
+        });
+        drivesLayout.addView(driveButton);
+        if (!expanded) return;
+        final LinearLayout child = new LinearLayout(getActivity());
+        child.setOrientation(LinearLayout.VERTICAL);
+        child.setPadding(dp(16), 0, 0, 0);
+        drivesLayout.addView(child);
+        TextView loading = new TextView(getActivity());
+        loading.setText("Looking for game folders…");
+        loading.setTextSize(12);
+        child.addView(loading);
+        final android.content.Context appContext = getActivity().getApplicationContext();
+        AutoGameManager.runBackground(() -> {
+            Container container = null;
+            ArrayList<File> folders = new ArrayList<>();
+            File driveC = null;
+            try {
+                container = new ContainerManager(appContext).getContainerById(game.containerId);
+                if (container != null) {
+                    driveC = new File(container.getRootDir(), ".wine/drive_c");
+                    folders = driveGameFolders(container, game);
+                }
+            }
+            catch (Exception e) {
+                folders = new ArrayList<>();
+            }
+            final Container foundContainer = container;
+            final ArrayList<File> foundFolders = folders;
+            final File foundDriveC = driveC;
+            runOnUi(() -> {
+                if (getActivity() == null) return;
+                child.removeAllViews();
+                if (foundContainer == null || foundFolders.isEmpty()) {
+                    TextView none = new TextView(getActivity());
+                    none.setText("No installed game folders in C: yet — finish the setup first.");
+                    none.setTextSize(12);
+                    child.addView(none);
+                    return;
+                }
+                for (File folder : foundFolders) {
+                    addDriveFolderRow(child, game, foundContainer, foundDriveC, folder);
+                }
+            });
+        });
+    }
+
+    private void addDriveFolderRow(final LinearLayout parent, final AutoGameStore.Game game,
+            final Container container, final File driveC, final File folder) {
+        String rel = folder.getPath();
+        if (driveC != null && rel.startsWith(driveC.getPath())) {
+            rel = rel.substring(driveC.getPath().length() + 1).replace('/', '\\');
+        }
+        final String folderKey = "C:" + game.name + ":" + folder.getPath();
+        final boolean expanded = expandedDriveKeys.contains(folderKey);
+        Button folderButton = new Button(getActivity());
+        folderButton.setText((expanded ? "▼ " : "▶ ") + rel);
+        folderButton.setOnClickListener((v) -> {
+            if (expandedDriveKeys.contains(folderKey)) expandedDriveKeys.remove(folderKey);
+            else expandedDriveKeys.add(folderKey);
+            refreshDrives();
+        });
+        parent.addView(folderButton);
+        if (!expanded) return;
+        final LinearLayout exeLayout = new LinearLayout(getActivity());
+        exeLayout.setOrientation(LinearLayout.VERTICAL);
+        exeLayout.setPadding(dp(16), 0, 0, 0);
+        parent.addView(exeLayout);
+        TextView loading = new TextView(getActivity());
+        loading.setText("Looking for .exe files…");
+        loading.setTextSize(12);
+        exeLayout.addView(loading);
+        AutoGameManager.runBackground(() -> {
+            ArrayList<File> exes = new ArrayList<>();
+            try {
+                exes = AutoGameManager.findExes(folder);
+            }
+            catch (Exception e) {
+                exes = new ArrayList<>();
+            }
+            final ArrayList<File> foundExes = exes;
+            runOnUi(() -> {
+                if (getActivity() == null) return;
+                exeLayout.removeAllViews();
+                if (foundExes.isEmpty()) {
+                    TextView none = new TextView(getActivity());
+                    none.setText("No .exe files in this folder.");
+                    none.setTextSize(12);
+                    exeLayout.addView(none);
+                    return;
+                }
+                for (File exe : foundExes) {
+                    Button exeButton = smallButton(exe.getName());
+                    final File exeFile = exe;
+                    exeButton.setOnClickListener((v) -> launchGameExe(game, container, exeFile));
+                    exeLayout.addView(exeButton);
+                }
+            });
+        });
+    }
+
+    // D: inside a container: the phone's Downloads folder as mapped
+    // into the container. Tap to expand: archives can be added as a
+    // game, exes run in the container, folders drill in (Back
+    // returns to D:).
+    private void addDDriveRow(final int containerId) {
+        final String key = "D:" + containerId;
+        final boolean expanded = expandedDriveKeys.contains(key);
+        Button driveButton = new Button(getActivity());
+        driveButton.setText((expanded ? "▼ " : "▶ ") + "D:  •  Downloads  (Container #" + containerId + ")");
+        driveButton.setOnClickListener((v) -> {
+            if (expandedDriveKeys.contains(key)) {
+                expandedDriveKeys.remove(key);
+                for (String k : new ArrayList<>(expandedDriveKeys)) {
+                    if (k.startsWith(key + ":")) expandedDriveKeys.remove(k);
+                }
+            }
+            else expandedDriveKeys.add(key);
+            refreshDrives();
+        });
+        drivesLayout.addView(driveButton);
+        if (!expanded) return;
+        // Sub-folder drilled into, "" for the D: root itself.
+        String subPath = "";
+        for (String k : expandedDriveKeys) {
+            if (k.startsWith(key + ":")) { subPath = k.substring((key + ":").length()); break; }
+        }
+        final String currentSub = subPath;
+        final LinearLayout child = new LinearLayout(getActivity());
+        child.setOrientation(LinearLayout.VERTICAL);
+        child.setPadding(dp(16), 0, 0, 0);
+        drivesLayout.addView(child);
+        TextView loading = new TextView(getActivity());
+        loading.setText("Reading D:…");
+        loading.setTextSize(12);
+        child.addView(loading);
+        final android.content.Context appContext = getActivity().getApplicationContext();
+        AutoGameManager.runBackground(() -> {
+            Container container = null;
+            File dRoot = null;
+            ArrayList<File> entries = new ArrayList<>();
+            String error = null;
+            try {
+                container = new ContainerManager(appContext).getContainerById(containerId);
+                if (container != null) {
+                    for (Drive drive : Container.drivesIterator(container.getDrives())) {
+                        if ("D".equalsIgnoreCase(drive.letter)) { dRoot = new File(drive.path); break; }
+                    }
+                    if (dRoot == null) {
+                        error = "D: is not mapped in this container.";
+                    }
+                    else {
+                        File dir = currentSub.isEmpty() ? dRoot : new File(dRoot, currentSub);
+                        File[] files = dir.listFiles();
+                        if (files != null) {
+                            Arrays.sort(files, (a, b) -> {
+                                if (a.isDirectory() != b.isDirectory()) return a.isDirectory() ? -1 : 1;
+                                return a.getName().compareToIgnoreCase(b.getName());
+                            });
+                            for (File f : files) {
+                                entries.add(f);
+                                if (entries.size() >= 200) break;
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception e) {
+                error = "Could not read D:: " + (e.getMessage() != null ? e.getMessage() : e.toString());
+            }
+            final Container foundContainer = container;
+            final File foundDRoot = dRoot;
+            final ArrayList<File> foundEntries = entries;
+            final String foundError = error;
+            runOnUi(() -> {
+                if (getActivity() == null) return;
+                child.removeAllViews();
+                if (foundError != null) {
+                    TextView err = new TextView(getActivity());
+                    err.setText(foundError);
+                    err.setTextSize(12);
+                    child.addView(err);
+                    return;
+                }
+                if (!currentSub.isEmpty()) {
+                    Button back = smallButton("← D:");
+                    back.setOnClickListener((v) -> {
+                        for (String k : new ArrayList<>(expandedDriveKeys)) {
+                            if (k.startsWith(key + ":")) expandedDriveKeys.remove(k);
+                        }
+                        refreshDrives();
+                    });
+                    child.addView(back);
+                }
+                if (foundEntries.isEmpty()) {
+                    TextView none = new TextView(getActivity());
+                    none.setText("D: is empty.");
+                    none.setTextSize(12);
+                    child.addView(none);
+                    return;
+                }
+                for (File entry : foundEntries) {
+                    Button entryButton = smallButton(entry.getName() + (entry.isDirectory() ? "  /" : ""));
+                    final File entryFile = entry;
+                    entryButton.setOnClickListener((v) -> {
+                        if (entryFile.isDirectory()) {
+                            for (String k : new ArrayList<>(expandedDriveKeys)) {
+                                if (k.startsWith(key + ":")) expandedDriveKeys.remove(k);
+                            }
+                            String rel = entryFile.getPath();
+                            if (foundDRoot != null && rel.startsWith(foundDRoot.getPath())) {
+                                rel = rel.substring(foundDRoot.getPath().length() + 1);
+                            }
+                            expandedDriveKeys.add(key + ":" + rel);
+                            refreshDrives();
+                        }
+                        else if (ArchiveExtractor.isArchiveName(entryFile.getName())) {
+                            addArchiveFile(entryFile);
+                        }
+                        else if (entryFile.getName().toLowerCase().endsWith(".exe")) {
+                            if (foundContainer != null) {
+                                log("Starting: " + entryFile.getName());
+                                AutoGameManager.launchExe(getActivity(), foundContainer, entryFile.getPath());
+                            }
+                        }
+                        else {
+                            log(entryFile.getName() + " is not a game file — use Add Game for game archives.");
+                        }
+                    });
+                    child.addView(entryButton);
+                }
+            });
+        });
+    }
+
+    // Resolve the best container setup for a game: the online
+    // preset first, else detection from the game files. The result
+    // is NOT lowered here — the caller lowers it where the old
+    // code did, so the Container Search fallback chain behaves
+    // exactly as before. Shared by Container Search and the
+    // automatic container update — one code path, not two.
+    // The callback gets null only when the lookup itself failed.
+    private void resolveSpec(final AutoGameStore.Game game, final Callback<GameSpec> callback) {
+        GameSpecLookup.lookup(game.name, (spec) -> {
+            try {
+                if (getActivity() == null) return;
+                GameSpec first;
+                if (spec != null) {
+                    log("Found preset: " + spec.name + " — " + spec.notes);
+                    first = spec;
+                }
+                else {
+                    // No preset: detect from the game files. The app
+                    // chooses by itself — the user is never asked to
+                    // pick a profile.
+                    File dir = gameFilesDir(game);
+                    GameApiDetector.Api api = dir != null ? GameApiDetector.detectApi(dir) : GameApiDetector.Api.UNKNOWN;
+                    GameSpec detected = dir != null
+                        ? GameApiDetector.detect(dir, deviceSpecs.tier())
+                        : GameSpec.forTier(deviceSpecs.tier());
+                    if (api != GameApiDetector.Api.UNKNOWN) {
+                        log("No preset online — detected " + api + " — using " + detected.name);
+                    }
+                    else {
+                        log("No preset online and no graphics clues found — using phone default: " + detected.name);
+                    }
+                    first = detected;
+                }
+                callback.call(first);
+            }
+            catch (Exception e) {
+                String why = e.getMessage() != null ? e.getMessage() : e.toString();
+                log("Container lookup failed: " + why);
+                callback.call(null);
+            }
+        });
+    }
+
+    // Automatic container update: when this screen opens and the
+    // phone is online, the app itself finds the right container
+    // setup for every game that is not working yet and applies it —
+    // nobody hands it a file by hand. The lookup is the internet
+    // probe: online it finds the preset, offline it falls back to
+    // on-device detection, exactly like Container Search. Games
+    // that are Ready and playing are never touched, and a game
+    // whose installer is still running is never disturbed. One
+    // game per opening, so an install in progress is never
+    // disturbed either; the next opening handles the next game.
+    private void autoUpdateContainers() {
+        if (getActivity() == null || busy) return;
+        ArrayList<AutoGameStore.Game> games = store.loadGames();
+        AutoGameStore.Game needy = null;
+        for (AutoGameStore.Game game : games) {
+            if ("Installing".equals(game.status)) continue;
+            if (autoUpdatedGames.contains(game.name)) continue;
+            boolean hasExe = game.exePath != null && !game.exePath.isEmpty()
+                && new File(game.exePath).isFile();
+            boolean ready = "Ready".equals(game.status) && hasExe;
+            if (ready) continue;
+            if (game.containerId <= 0 || !hasExe || !"Ready".equals(game.status)) {
+                needy = game;
+                break;
+            }
+        }
+        if (needy == null) return;
+        final AutoGameStore.Game game = needy;
+        autoUpdatedGames.add(game.name);
+        log("Auto-update: finding the container setup for " + game.name + "…");
+        resolveSpec(game, (spec) -> {
+            if (getActivity() == null || spec == null) return;
+            final GameSpec lowered = autoSpec(spec);
+            if (game.containerId <= 0) {
+                game.specName = lowered.name;
+                store.saveGame(game);
+                log("Auto-update: " + game.name + " will use " + lowered.name + " when installed.");
+                runOnUi(this::refreshGames);
+                return;
+            }
+            log("Auto-update: applying " + lowered.name + " to " + game.name + ".");
+            runOnUi(() -> applySpecToGame(game, lowered));
+        });
+    }
+
+    // Fallback when the in-app download fails: open the same APK
+    // link in Chrome so the user can download and install it by hand.
+    private void openChromeDownload(final UpdateChecker.UpdateInfo info) {
+        if (getActivity() == null || info == null || info.apkUrl == null || info.apkUrl.isEmpty()) return;
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setData(Uri.parse(info.apkUrl));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getActivity().startActivity(intent);
+            log("Opening the update in Chrome: WinMaker " + info.versionName);
+        }
+        catch (Exception e) {
+            updateStatus("Could not open the browser — the update link is in the log.");
+            log("Could not open the browser for the update link: " + info.apkUrl);
+        }
     }
 
     private String getDisplayName(Uri uri) {
@@ -822,9 +1385,13 @@ public class AutoGamesFragment extends Fragment {
             }
             updateVersionLine(info.versionName);
             if (!info.hasUpdate) {
+                pendingUpdateInfo = null;
+                if (chromeDownloadButton != null) chromeDownloadButton.setEnabled(false);
                 if (manual) updateStatus("Update இல்லை — latest version தான்.");
                 return;
             }
+            pendingUpdateInfo = info;
+            if (chromeDownloadButton != null) chromeDownloadButton.setEnabled(true);
             updateStatus("புது update வந்துள்ளது: WinMaker " + info.versionName);
             showUpdateDialog(info);
         });
@@ -851,7 +1418,14 @@ public class AutoGamesFragment extends Fragment {
             .setPositiveButton("Update", (dialog, which) -> {
                 if (getActivity() == null) return;
                 updateStatus("Downloading update...");
-                UpdateChecker.downloadAndInstall(getActivity(), info);
+                UpdateChecker.downloadAndInstall(getActivity(), info, (reason) -> {
+                    updateStatus("Update download failed: " + reason + " — tap 'Download in Chrome' to get it in the browser.");
+                    log("Update download failed: " + reason);
+                });
+            })
+            .setNeutralButton("Download in Chrome", (dialog, which) -> {
+                if (getActivity() == null) return;
+                openChromeDownload(info);
             })
             .setNegativeButton("Later", null)
             .show();

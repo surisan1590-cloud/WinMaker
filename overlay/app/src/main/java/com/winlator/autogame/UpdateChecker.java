@@ -55,6 +55,12 @@ public class UpdateChecker {
         void onResult(UpdateInfo info);
     }
 
+    public interface DownloadListener {
+        // Called on the main thread when the update download fails,
+        // with the exact reason — never a bare "Download failed".
+        void onDownloadFailed(String reason);
+    }
+
     public static boolean isAutoCheckOn(Context context) {
         return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_AUTO_CHECK, true);
     }
@@ -116,8 +122,14 @@ public class UpdateChecker {
 
     // Download the update APK with DownloadManager, then open the
     // install screen. If this version was already downloaded, skip
-    // the download and install the file directly.
+    // the download and install the file directly. When the download
+    // fails, the listener (if any) gets the exact reason, so it can
+    // stay on screen instead of a bare "Download failed" toast.
     public static void downloadAndInstall(final Context context, final UpdateInfo info) {
+        downloadAndInstall(context, info, null);
+    }
+
+    public static void downloadAndInstall(final Context context, final UpdateInfo info, final DownloadListener listener) {
         final Context appContext = context.getApplicationContext();
         final File apkFile = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), APK_FILE_NAME);
         final SharedPreferences prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
@@ -132,8 +144,18 @@ public class UpdateChecker {
         request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, APK_FILE_NAME);
         request.setMimeType("application/vnd.android.package-archive");
         final DownloadManager manager = (DownloadManager) appContext.getSystemService(Context.DOWNLOAD_SERVICE);
-        if (manager == null) return;
-        final long downloadId = manager.enqueue(request);
+        if (manager == null) {
+            reportDownloadFailed(listener, appContext, "the download service is not available on this phone");
+            return;
+        }
+        final long downloadId;
+        try {
+            downloadId = manager.enqueue(request);
+        }
+        catch (Exception e) {
+            reportDownloadFailed(listener, appContext, "could not start the download: " + (e.getMessage() != null ? e.getMessage() : e.toString()));
+            return;
+        }
         final BroadcastReceiver receiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context c, Intent intent) {
@@ -147,6 +169,7 @@ public class UpdateChecker {
                 DownloadManager.Query query = new DownloadManager.Query();
                 query.setFilterById(downloadId);
                 Cursor cursor = null;
+                boolean reported = false;
                 try {
                     cursor = manager.query(query);
                     if (cursor != null && cursor.moveToFirst()) {
@@ -156,17 +179,56 @@ public class UpdateChecker {
                             mainHandler.post(() -> installApk(appContext, apkFile));
                         }
                         else {
-                            mainHandler.post(() -> Toast.makeText(appContext, "Download fail ஆச்சு — மறுபடியும் try பண்ணுங்க", Toast.LENGTH_LONG).show());
+                            reported = true;
+                            reportDownloadFailed(listener, appContext, downloadFailReason(cursor));
                         }
                     }
+                    else {
+                        reported = true;
+                        reportDownloadFailed(listener, appContext, "the download finished with no result — try again");
+                    }
                 }
-                catch (Exception e) {}
+                catch (Exception e) {
+                    if (!reported) {
+                        reported = true;
+                        reportDownloadFailed(listener, appContext, "could not read the download result — try again");
+                    }
+                }
                 finally {
                     if (cursor != null) cursor.close();
                 }
             }
         };
         appContext.registerReceiver(receiver, new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE));
+    }
+
+    // The exact DownloadManager failure reason, as plain words —
+    // "Download failed" alone never says what went wrong.
+    private static String downloadFailReason(Cursor cursor) {
+        if (cursor == null) return "the download finished with no result — try again";
+        int reasonIdx = cursor.getColumnIndex(DownloadManager.COLUMN_REASON);
+        if (reasonIdx < 0) return "download failed";
+        int reason = cursor.getInt(reasonIdx);
+        switch (reason) {
+            case DownloadManager.ERROR_FILE_ERROR: return "could not write the file (storage problem?)";
+            case DownloadManager.ERROR_HTTP_DATA_ERROR: return "the internet broke during the download";
+            case DownloadManager.ERROR_TOO_MANY_REDIRECTS: return "too many redirects from the download link";
+            case DownloadManager.ERROR_INSUFFICIENT_SPACE: return "not enough space on the phone";
+            case DownloadManager.ERROR_DEVICE_NOT_FOUND: return "storage not found";
+            case DownloadManager.ERROR_CANNOT_RESUME: return "the download cannot resume";
+            case DownloadManager.ERROR_UNHANDLED_HTTP_CODE: return "the server refused the download (HTTP error)";
+            case DownloadManager.ERROR_FILE_ALREADY_EXISTS: return "the file already exists";
+            default: return "download error " + reason;
+        }
+    }
+
+    private static void reportDownloadFailed(final DownloadListener listener, final Context appContext, final String reason) {
+        if (listener != null) {
+            mainHandler.post(() -> listener.onDownloadFailed(reason));
+        }
+        else {
+            mainHandler.post(() -> Toast.makeText(appContext, "Download fail ஆச்சு — மறுபடியும் try பண்ணுங்க", Toast.LENGTH_LONG).show());
+        }
     }
 
     private static void installApk(Context context, File apkFile) {

@@ -1,0 +1,114 @@
+--- a/app/src/main/java/com/winlator/XServerDisplayActivity.java
++++ b/app/src/main/java/com/winlator/XServerDisplayActivity.java
+@@ -11,9 +11,12 @@
++import android.view.Gravity;
+ import android.view.KeyEvent;
+ import android.view.Menu;
+ import android.view.MenuItem;
+ import android.view.MotionEvent;
+ import android.view.View;
+ import android.widget.ArrayAdapter;
++import android.widget.Button;
+ import android.widget.CheckBox;
+ import android.widget.FrameLayout;
++import android.widget.LinearLayout;
+ import android.widget.Spinner;
+@@ -355,6 +355,10 @@
+         final GLRenderer renderer = xServerView.getRenderer();
+         switch (item.getItemId()) {
+             case R.id.menu_item_keyboard:
++                // No focused view, no keyboard: the XServer view
++                // takes focus first so the soft keyboard appears.
++                xServerView.setFocusableInTouchMode(true);
++                xServerView.requestFocus();
+                 AppUtils.showKeyboard(this);
+                 drawerLayout.closeDrawers();
+                 break;
+@@ -376,17 +376,4 @@
+             case R.id.menu_item_magnifier:
+-                if (magnifierView == null) {
+-                    final FrameLayout container = findViewById(R.id.FLXServerDisplay);
+-                    magnifierView = new MagnifierView(this);
+-                    magnifierView.setZoomButtonCallback((value) -> {
+-                        renderer.setMagnifierZoom(Mathf.clamp(renderer.getMagnifierZoom() + value, 1.0f, 3.0f));
+-                        magnifierView.setZoomValue(renderer.getMagnifierZoom());
+-                    });
+-                    magnifierView.setZoomValue(renderer.getMagnifierZoom());
+-                    magnifierView.setHideButtonCallback(() -> {
+-                        container.removeView(magnifierView);
+-                        magnifierView = null;
+-                    });
+-                    container.addView(magnifierView);
+-                }
++                showMagnifier();
+                 drawerLayout.closeDrawers();
+                 break;
+@@ -591,6 +591,41 @@
+         touchpadView.setFourFingersTapCallback(() -> {
+             if (!drawerLayout.isDrawerOpen(GravityCompat.START)) drawerLayout.openDrawer(GravityCompat.START);
+         });
+         rootView.addView(touchpadView);
++
++        // WinMaker desktop buttons: Zoom, Keyboard, Minimize — always
++        // visible on the desktop. They call the same actions as the
++        // drawer menu (magnifier, showKeyboard, picture-in-picture),
++        // which are hard to find there.
++        LinearLayout desktopButtons = new LinearLayout(this);
++        desktopButtons.setOrientation(LinearLayout.HORIZONTAL);
++        FrameLayout.LayoutParams desktopButtonsParams = new FrameLayout.LayoutParams(
++            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
++        desktopButtonsParams.gravity = Gravity.TOP | Gravity.END;
++        int desktopButtonsMargin = (int)(8 * getResources().getDisplayMetrics().density);
++        desktopButtonsParams.setMargins(0, desktopButtonsMargin, desktopButtonsMargin, 0);
++        desktopButtons.setLayoutParams(desktopButtonsParams);
++        Button zoomButton = new Button(this);
++        zoomButton.setText("Zoom");
++        zoomButton.setOnClickListener((v) -> showMagnifier());
++        desktopButtons.addView(zoomButton);
++        Button keyboardButton = new Button(this);
++        keyboardButton.setText("Keyboard");
++        keyboardButton.setOnClickListener((v) -> {
++            xServerView.setFocusableInTouchMode(true);
++            xServerView.requestFocus();
++            AppUtils.showKeyboard(this);
++        });
++        desktopButtons.addView(keyboardButton);
++        Button minimizeButton = new Button(this);
++        minimizeButton.setText("Minimize");
++        minimizeButton.setOnClickListener((v) -> {
++            PictureInPictureParams pipParams = (new PictureInPictureParams.Builder())
++                .setAspectRatio(screenInfo.aspectRatio())
++                .build();
++            enterPictureInPictureMode(pipParams);
++        });
++        desktopButtons.addView(minimizeButton);
++        rootView.addView(desktopButtons);
+ 
+         inputControlsView = new InputControlsView(this);
+@@ -618,5 +618,24 @@
+         if (MainActivity.DEBUG_MODE) rootView.addView(AppUtils.createDebugMsgTextView(this));
+         AppUtils.observeSoftKeyboardVisibility(drawerLayout, renderer::setScreenOffsetYRelativeToCursor);
+     }
++
++    // WinMaker: the desktop magnifier (zoom 100%-300%), shared by
++    // the drawer menu item and the on-screen Zoom button.
++    private void showMagnifier() {
++        if (magnifierView != null) return;
++        final FrameLayout container = findViewById(R.id.FLXServerDisplay);
++        final GLRenderer renderer = xServerView.getRenderer();
++        magnifierView = new MagnifierView(this);
++        magnifierView.setZoomButtonCallback((value) -> {
++            renderer.setMagnifierZoom(Mathf.clamp(renderer.getMagnifierZoom() + value, 1.0f, 3.0f));
++            magnifierView.setZoomValue(renderer.getMagnifierZoom());
++        });
++        magnifierView.setZoomValue(renderer.getMagnifierZoom());
++        magnifierView.setHideButtonCallback(() -> {
++            container.removeView(magnifierView);
++            magnifierView = null;
++        });
++        container.addView(magnifierView);
++    }
+ 
+     private void showInputControlsDialog() {
+         final ContentDialog dialog = new ContentDialog(this, R.layout.input_controls_dialog);
+         dialog.setTitle(R.string.input_controls);
