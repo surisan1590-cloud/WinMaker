@@ -31,6 +31,8 @@ jobs:
           git apply ../../patches/11-version.patch
           git apply ../../patches/12-version.patch
           git apply ../../patches/13-version.patch
+          git apply ../../patches/14-version.patch
+          git apply ../../patches/15-desktop-buttons.patch
           cp -r ../../overlay/app/src/main/java/com/winlator/autogame app/src/main/java/com/winlator/
           ls app/src/main/java/com/winlator/autogame/
 
